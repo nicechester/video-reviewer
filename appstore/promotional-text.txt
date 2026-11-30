@@ -1,0 +1,1 @@
+Record fast motion at up to 240 fps, slow it down, compare two clips side by side, and mark up every frame.

@@ -1,0 +1,34 @@
+VideoReviewer helps athletes and coaches see what really happened. Record fast movement at high frame rates, then review it frame by frame to spot details that are impossible to see in real time.
+
+RECORD
+- High frame rate capture at 30, 60, 120, or 240 fps, depending on your device
+- Front and back cameras, with a flip button to switch between them
+- Auto mode starts recording when motion is detected and stops when it ends
+
+REVIEW
+- Frame-accurate timeline scrubbing
+- Variable playback speed: 0.1x, 0.25x, 0.5x, and 1.0x
+- Step forward and back one frame at a time
+
+ANNOTATE
+- Draw freehand lines, straight lines, circles, rectangles, and angles, with a 3-point angle measurement in degrees
+- Choose from red, yellow, green, blue, and white
+- Select any shape to move it, pinch to resize it, rotate it with two fingers, or erase it
+- Annotations last for the session only, so they explain a moment without changing your original video
+
+TRIM
+- Set start and end markers to play only the part you need
+- Markers are saved with the clip and do not change the original file
+- Save the trimmed clip to your Photos library
+
+COMPARE
+- Put two clips side by side
+- Play both together in sync, with the right clip matched to the left clip's length, or control each one separately
+- Mirror either video to compare left and right techniques
+
+LIBRARY
+- Everything stays on your device; no account or cloud storage needed
+- Import videos from Photos
+- Rename a clip by pressing and holding its name in the library
+
+Requires iOS 17 or later.
