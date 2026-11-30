@@ -1,0 +1,270 @@
+import AVFoundation
+
+public enum FrameRate: Int, CaseIterable {
+    case fps30 = 30, fps60 = 60, fps120 = 120, fps240 = 240
+}
+
+/// Picks the frame rate to apply: `preferred` if supported, otherwise the highest supported rate at or below it,
+/// otherwise the lowest supported rate. An empty `supported` list carries no information, so `preferred` is returned unchanged.
+public func resolveFrameRate(preferred: FrameRate, supported: [FrameRate]) -> FrameRate {
+    guard !supported.isEmpty else { return preferred }
+    if supported.contains(preferred) { return preferred }
+    if let lower = supported.filter({ $0.rawValue <= preferred.rawValue }).max(by: { $0.rawValue < $1.rawValue }) {
+        return lower
+    }
+    return supported.min(by: { $0.rawValue < $1.rawValue }) ?? preferred
+}
+
+public protocol CameraManagerDelegate: AnyObject {
+    func cameraManager(_ manager: CameraManager, didFinishRecordingTo url: URL)
+    func cameraManager(_ manager: CameraManager, didFailWithError error: Error)
+    func cameraManagerDidDetectMotionStart(_ manager: CameraManager)
+    func cameraManagerDidDetectMotionEnd(_ manager: CameraManager)
+}
+
+extension CameraManagerDelegate {
+    public func cameraManagerDidDetectMotionStart(_ manager: CameraManager) {}
+    public func cameraManagerDidDetectMotionEnd(_ manager: CameraManager) {}
+}
+
+public final class CameraManager: NSObject {
+    public weak var delegate: CameraManagerDelegate?
+    public private(set) var isRecording = false
+    public private(set) var motionDetectionSupported = true
+    public private(set) var currentPosition: AVCaptureDevice.Position = .back
+
+    public var canSwitchCamera: Bool {
+        device(at: .front) != nil && device(at: .back) != nil
+    }
+
+    private let session = AVCaptureSession()
+    private var videoOutput: AVCaptureMovieFileOutput?
+    private var videoDataOutput: AVCaptureVideoDataOutput?
+    private var currentDevice: AVCaptureDevice?
+
+    private let motionQueue = DispatchQueue(label: "motion.analysis", qos: .utility)
+    private var motionDetector = MotionDetector()
+    private var motionTrigger = MotionTrigger(config: .default, threshold: MotionSensitivity.medium.threshold)
+    private var lastAnalysisTime: TimeInterval?
+    private var motionEnabled = false
+    private var motionSensitivity: MotionSensitivity = .medium
+
+    public lazy var previewLayer: AVCaptureVideoPreviewLayer = {
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspectFill
+        return layer
+    }()
+
+    public func configure(frameRate: FrameRate = .fps60) throws {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+
+        // .inputPriority lets device.activeFormat decide resolution; a fixed preset would override it.
+        session.sessionPreset = .inputPriority
+        session.inputs.forEach { session.removeInput($0) }
+        session.outputs.forEach { session.removeOutput($0) }
+        videoDataOutput = nil
+
+        guard let device = device(at: currentPosition) else {
+            throw CameraError.deviceNotFound
+        }
+        currentDevice = device
+
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else { throw CameraError.cannotAddInput }
+        session.addInput(input)
+
+        let output = AVCaptureMovieFileOutput()
+        guard session.canAddOutput(output) else { throw CameraError.cannotAddOutput }
+        session.addOutput(output)
+        videoOutput = output
+        applyConnectionSettings()
+
+        let dataOutput = AVCaptureVideoDataOutput()
+        dataOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        dataOutput.alwaysDiscardsLateVideoFrames = true
+        if session.canAddOutput(dataOutput) {
+            session.addOutput(dataOutput)
+            videoDataOutput = dataOutput
+        } else {
+            motionDetectionSupported = false
+        }
+
+        try configureFrameRate(frameRate, for: device)
+    }
+
+    public func switchCamera(preferred: FrameRate) throws -> FrameRate {
+        guard !isRecording else { throw CameraError.recordingInProgress }
+
+        let target: AVCaptureDevice.Position = currentPosition == .front ? .back : .front
+        guard let newDevice = device(at: target) else { throw CameraError.deviceNotFound }
+        let newInput = try AVCaptureDeviceInput(device: newDevice)
+        let oldInput = session.inputs.first
+
+        session.beginConfiguration()
+        if let oldInput { session.removeInput(oldInput) }
+        guard session.canAddInput(newInput) else {
+            if let oldInput, session.canAddInput(oldInput) { session.addInput(oldInput) }
+            session.commitConfiguration()
+            throw CameraError.cannotAddInput
+        }
+        session.addInput(newInput)
+
+        let applied = resolveFrameRate(preferred: preferred, supported: supportedFrameRates(of: newDevice))
+        do {
+            try configureFrameRate(applied, for: newDevice)
+        } catch {
+            session.removeInput(newInput)
+            if let oldInput, session.canAddInput(oldInput) { session.addInput(oldInput) }
+            session.commitConfiguration()
+            throw error
+        }
+        session.commitConfiguration()
+
+        currentDevice = newDevice
+        currentPosition = target
+        applyConnectionSettings()
+
+        if motionEnabled {
+            let threshold = motionSensitivity.threshold
+            motionQueue.async {
+                self.motionDetector.reset()
+                self.lastAnalysisTime = nil
+                self.motionTrigger = MotionTrigger(config: .default, threshold: threshold)
+            }
+        }
+        return applied
+    }
+
+    public func setMotionDetection(enabled: Bool, sensitivity: MotionSensitivity) {
+        guard enabled else {
+            motionEnabled = false
+            videoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+            return
+        }
+        guard motionDetectionSupported, let dataOutput = videoDataOutput else { return }
+
+        motionEnabled = true
+        motionSensitivity = sensitivity
+        motionQueue.async {
+            self.motionDetector.reset()
+            self.motionTrigger = MotionTrigger(config: .default, threshold: sensitivity.threshold)
+            self.lastAnalysisTime = nil
+        }
+        dataOutput.setSampleBufferDelegate(self, queue: motionQueue)
+    }
+
+    private func device(at position: AVCaptureDevice.Position) -> AVCaptureDevice? {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+    }
+
+    /// Recorded video is never mirrored. Automatic mirroring must be disabled first, or setting isVideoMirrored throws.
+    private func applyConnectionSettings() {
+        guard let connection = videoOutput?.connection(with: .video), connection.isVideoMirroringSupported else { return }
+        connection.automaticallyAdjustsVideoMirroring = false
+        connection.isVideoMirrored = false
+    }
+
+    private func supports(_ fps: Float64, in format: AVCaptureDevice.Format) -> Bool {
+        format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= fps && fps <= $0.maxFrameRate }
+    }
+
+    private func configureFrameRate(_ rate: FrameRate, for device: AVCaptureDevice) throws {
+        let targetFPS = Float64(rate.rawValue)
+        // Pick the highest-resolution format that supports the target rate.
+        // device.formats is not sorted by quality, so `first(where:)` often yields a low-res format.
+        guard let format = device.formats.filter({ supports(targetFPS, in: $0) }).max(by: {
+            let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+            return Int(a.width) * Int(a.height) < Int(b.width) * Int(b.height)
+        }) else { return }
+
+        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(targetFPS))
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        device.activeFormat = format
+        device.activeVideoMinFrameDuration = frameDuration
+        device.activeVideoMaxFrameDuration = frameDuration
+    }
+
+    public func start() {
+        guard !session.isRunning else { return }
+        DispatchQueue.global(qos: .userInitiated).async { self.session.startRunning() }
+    }
+
+    public func stop() {
+        guard session.isRunning else { return }
+        DispatchQueue.global(qos: .userInitiated).async { self.session.stopRunning() }
+    }
+
+    public func focus(at point: CGPoint) {
+        guard let device = currentDevice else { return }
+        let focusPoint = previewLayer.captureDevicePointConverted(fromLayerPoint: point)
+        try? device.lockForConfiguration()
+        if device.isFocusPointOfInterestSupported {
+            device.focusPointOfInterest = focusPoint
+            device.focusMode = .autoFocus
+        }
+        if device.isExposurePointOfInterestSupported {
+            device.exposurePointOfInterest = focusPoint
+            device.exposureMode = .autoExpose
+        }
+        device.unlockForConfiguration()
+    }
+
+    public func startRecording(to url: URL) {
+        guard let output = videoOutput, !isRecording else { return }
+        output.startRecording(to: url, recordingDelegate: self)
+        isRecording = true
+    }
+
+    public func stopRecording() {
+        guard isRecording else { return }
+        videoOutput?.stopRecording()
+    }
+
+    public func supportedFrameRates() -> [FrameRate] {
+        guard let device = currentDevice else { return [.fps30] }
+        return supportedFrameRates(of: device)
+    }
+
+    private func supportedFrameRates(of device: AVCaptureDevice) -> [FrameRate] {
+        FrameRate.allCases.filter { rate in
+            device.formats.contains { supports(Float64(rate.rawValue), in: $0) }
+        }
+    }
+}
+
+extension CameraManager: AVCaptureFileOutputRecordingDelegate {
+    public func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo url: URL, from connections: [AVCaptureConnection], error: Error?) {
+        isRecording = false
+        if let error { delegate?.cameraManager(self, didFailWithError: error) }
+        else { delegate?.cameraManager(self, didFinishRecordingTo: url) }
+    }
+}
+
+extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
+    public func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+        if let last = lastAnalysisTime, time - last < MotionTriggerConfig.default.analysisInterval { return }
+        lastAnalysisTime = time
+
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let step = max(1, min(CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer)) / 120)
+        guard let luma = sampleLuma(from: pixelBuffer, step: step) else { return }
+
+        let score = motionDetector.score(current: luma)
+        switch motionTrigger.process(score: score, at: time, isRecording: isRecording) {
+        case .none:
+            break
+        case .startRecording:
+            delegate?.cameraManagerDidDetectMotionStart(self)
+        case .stopRecording:
+            delegate?.cameraManagerDidDetectMotionEnd(self)
+        }
+    }
+}
+
+public enum CameraError: Error {
+    case deviceNotFound, cannotAddInput, cannotAddOutput, recordingInProgress
+}

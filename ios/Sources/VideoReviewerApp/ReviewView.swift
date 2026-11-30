@@ -1,0 +1,649 @@
+import SwiftUI
+import AVKit
+import Photos
+import UIKit
+
+struct ReviewView: View {
+    let session: VideoSession
+    @StateObject private var player = VideoPlayerController()
+    @StateObject private var annotations = AnnotationEngine()
+    @State private var showAnnotationTools = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var showCompare = false
+    @State private var showDeleteConfirm = false
+    @State private var trimEditing = false
+    @State private var isExporting = false
+    @State private var exported = false
+    @State private var exportError: String?
+    @State private var showPhotosDenied = false
+
+    var body: some View {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                ZStack {
+                    VideoPlayerView(player: player)
+                    AnnotationOverlay(engine: annotations, frameTime: player.currentTime.seconds)
+                        .allowsHitTesting(showAnnotationTools)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: geo.size.height * 0.65)
+
+                PlaybackControls(player: player, trimEditing: trimEditing)
+                    .padding()
+
+                TrimControls(
+                    player: player,
+                    engine: annotations,
+                    trimEditing: $trimEditing
+                )
+                .padding(.horizontal)
+                .padding(.bottom)
+
+                if showAnnotationTools {
+                    // Scroll horizontally so the toolbar can't widen the layout and shift the video.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        AnnotationToolbar(engine: annotations)
+                            .padding(.horizontal)
+                    }
+                }
+                
+                Spacer()
+            }
+        }
+        .overlay(alignment: .top) {
+            if exported {
+                Label("Saved to Photos", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.75), in: Capsule())
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: exported)
+        .navigationTitle(session.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    showDeleteConfirm = true
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundStyle(.red)
+                }
+                .accessibilityLabel("Delete video")
+
+                Button {
+                    player.pause()
+                    showCompare = true
+                } label: {
+                    Image(systemName: "rectangle.split.2x1")
+                }
+                .accessibilityLabel("Compare")
+                .disabled(!videoExists)
+
+                Button {
+                    saveAsVideo()
+                } label: {
+                    Image(systemName: exported ? "checkmark.circle.fill" : "square.and.arrow.down")
+                        .foregroundStyle(exported ? .green : .primary)
+                        .overlay {
+                            if isExporting { ProgressView() }
+                        }
+                }
+                .accessibilityLabel("Save as video to Photos")
+                .disabled(player.duration == .zero || isExporting)
+
+                Button {
+                    showAnnotationTools.toggle()
+                } label: {
+                    Image(systemName: "scribble.variable")
+                        .foregroundStyle(showAnnotationTools ? .blue : .primary)
+                }
+                .accessibilityLabel(showAnnotationTools ? "Hide annotation tools" : "Annotate")
+            }
+        }
+        .confirmationDialog("Delete this video?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                player.pause()
+                player.player.replaceCurrentItem(with: nil)
+                try? VideoStorageManager.shared.deleteSession(session)
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $showCompare) {
+            CompareView(initialLeft: compareSession)
+        }
+        .onChange(of: annotations.trim) { _, newTrim in
+            player.setTrim(newTrim)
+            try? VideoStorageManager.shared.updateTrim(sessionID: session.id, trim: newTrim)
+        }
+        .onChange(of: showAnnotationTools) { _, isShowing in
+            if !isShowing { annotations.clearSelection() }
+        }
+        .onDisappear {
+            if trimEditing { player.enforcesTrim = true }
+            savePlaybackPosition()
+        }
+        .alert("Couldn't save video", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        )) {
+            Button("OK") {}
+        } message: {
+            Text(exportError ?? "")
+        }
+        .alert("Photos access needed", isPresented: $showPhotosDenied) {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Allow VideoReviewer to add videos to your photo library in Settings.")
+        }
+        .sensoryFeedback(.success, trigger: exported)
+        .task {
+            let fresh = VideoStorageManager.shared.loadSession(id: session.id) ?? session
+            annotations.load(annotations: fresh.annotations, trim: fresh.trim)
+            if let rate = fresh.lastPlaybackRate {
+                player.setRate(rate)
+            }
+            let url = VideoStorageManager.shared.videoURL(for: session)
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            do {
+                try await player.load(url: url, trim: fresh.trim)
+                if let t = fresh.lastPlaybackTime {
+                    player.seek(to: CMTime(seconds: t, preferredTimescale: 600), precise: true)
+                }
+            } catch {}
+        }
+    }
+
+    private var videoExists: Bool {
+        FileManager.default.fileExists(atPath: VideoStorageManager.shared.videoURL(for: session).path)
+    }
+
+    private var compareSession: VideoSession {
+        var copy = session
+        copy.trim = annotations.trim
+        return copy
+    }
+
+    private func saveAsVideo() {
+        player.pause()
+        isExporting = true
+        let trim = annotations.trim ?? TrimRange()
+        let frameDuration = player.frameDuration
+        let sourceURL = VideoStorageManager.shared.videoURL(for: session)
+        Task { @MainActor in
+            var output: URL?
+            defer {
+                if let output { try? FileManager.default.removeItem(at: output) }
+                isExporting = false
+            }
+            do {
+                let exportedURL = try await VideoExporter.exportTrimmed(
+                    sourceURL: sourceURL,
+                    trim: trim,
+                    frameDuration: frameDuration
+                )
+                output = exportedURL
+                guard try await PhotoLibrarySaver.saveVideo(at: exportedURL) else {
+                    showPhotosDenied = true
+                    return
+                }
+                exported = true
+                Task {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    exported = false
+                }
+            } catch {
+                exportError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Remembers where playback stopped so the video resumes there next time. Annotations are never saved.
+    private func savePlaybackPosition() {
+        var updated = VideoStorageManager.shared.loadSession(id: session.id) ?? session
+        updated.lastPlaybackTime = player.currentTime.seconds
+        updated.lastPlaybackRate = player.playbackRate
+        try? VideoStorageManager.shared.saveSession(updated)
+    }
+}
+
+struct VideoPlayerView: UIViewControllerRepresentable {
+    @ObservedObject var player: VideoPlayerController
+    
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.player = player.player
+        vc.showsPlaybackControls = false
+        return vc
+    }
+    
+    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {}
+}
+
+struct PlaybackControls: View {
+    @ObservedObject var player: VideoPlayerController
+    let trimEditing: Bool
+    @State private var sliderValue: Double = 0
+    @State private var isScrubbing = false
+    private static let thumbInset: CGFloat = 14
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Slider(value: $sliderValue, in: 0...1) { editing in
+                isScrubbing = editing
+                if editing {
+                    player.pause()
+                }
+            }
+            .overlay { trimTicks }
+            .onChange(of: sliderValue) {
+                if isScrubbing {
+                    player.seek(toProgress: sliderValue)
+                }
+            }
+            .onChange(of: player.currentTime) { syncSlider() }
+            .onChange(of: player.trim) { syncSlider() }
+            .onChange(of: trimEditing) { syncSlider() }
+
+            HStack(spacing: 20) {
+                Button { player.stepBackward() } label: { Image(systemName: "backward.frame.fill") }
+                Button { player.togglePlayPause() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title)
+                }
+                Button { player.stepForward() } label: { Image(systemName: "forward.frame.fill") }
+                
+                Spacer()
+                
+                Menu {
+                    ForEach([0.1, 0.25, 0.5, 1.0], id: \.self) { rate in
+                        Button("\(rate, specifier: "%.2f")x") { player.setRate(Float(rate)) }
+                    }
+                } label: {
+                    Text("\(player.playbackRate, specifier: "%.2f")x")
+                        .monospacedDigit()
+                }
+            }
+            .font(.title2)
+        }
+    }
+
+    private func syncSlider() {
+        if !isScrubbing && player.duration.seconds > 0 {
+            sliderValue = player.trimmedProgress
+        }
+    }
+
+    @ViewBuilder
+    private var trimTicks: some View {
+        if trimEditing, player.duration.seconds > 0 {
+            GeometryReader { geo in
+                if let start = player.trim?.start {
+                    tick(at: start, in: geo.size)
+                }
+                if let end = player.trim?.end {
+                    tick(at: end, in: geo.size)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func tick(at seconds: Double, in size: CGSize) -> some View {
+        let span = size.width - 2 * Self.thumbInset
+        let x = Self.thumbInset + CGFloat(seconds / player.duration.seconds) * span
+        return Capsule()
+            .fill(Color.orange)
+            .frame(width: 3, height: size.height * 0.6)
+            .position(x: x, y: size.height / 2)
+    }
+}
+
+struct TrimControls: View {
+    @ObservedObject var player: VideoPlayerController
+    @ObservedObject var engine: AnnotationEngine
+    @Binding var trimEditing: Bool
+
+    private var hasDuration: Bool { player.duration.seconds > 0 }
+    private var playhead: Double { player.snapToFrame(player.currentTime.seconds) }
+
+    private var canSetStart: Bool {
+        guard hasDuration else { return false }
+        guard let end = engine.trim?.end else { return true }
+        return playhead <= end
+    }
+
+    private var canSetEnd: Bool {
+        guard hasDuration else { return false }
+        guard let start = engine.trim?.start else { return true }
+        return playhead >= start
+    }
+
+    private var readout: String {
+        guard let trim = engine.trim else { return "Full clip" }
+        let start = trim.start ?? 0
+        let end = trim.end ?? player.duration.seconds
+        return String(format: "Start %.2fs / End %.2fs", start, end)
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Toggle(isOn: Binding(get: { trimEditing }, set: { setEditing($0) })) {
+                    Label("Trim", systemImage: "scissors")
+                }
+                .toggleStyle(.button)
+                .disabled(!hasDuration)
+
+                Spacer()
+
+                Text(readout)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            if trimEditing {
+                HStack(spacing: 8) {
+                    Button("Set Start") {
+                        engine.setTrim(TrimRange(start: playhead, end: engine.trim?.end))
+                    }
+                    .disabled(!canSetStart)
+
+                    Button("Set End") {
+                        engine.setTrim(TrimRange(start: engine.trim?.start, end: playhead))
+                    }
+                    .disabled(!canSetEnd)
+
+                    Button("Clear markers") { engine.clearTrim() }
+                        .disabled(engine.trim == nil)
+
+                    Button("Undo", systemImage: "arrow.uturn.backward") { engine.undo() }
+                        .disabled(!engine.canUndo)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Preview") { preview() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!hasDuration)
+            }
+
+        }
+    }
+
+    private func setEditing(_ on: Bool) {
+        if on {
+            player.pause()
+            player.enforcesTrim = false
+        } else {
+            player.enforcesTrim = true
+            player.seek(to: CMTime(seconds: player.rangeStart, preferredTimescale: 60000), precise: true)
+        }
+        trimEditing = on
+    }
+
+    private func preview() {
+        setEditing(false)
+        player.play()
+    }
+
+}
+
+private enum PhotoLibrarySaver {
+    /// Returns false when the user has not granted add-only access.
+    static func saveVideo(at url: URL) async throws -> Bool {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { return false }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+        }
+        return true
+    }
+}
+
+struct AnnotationToolbar: View {
+    @ObservedObject var engine: AnnotationEngine
+    
+    var body: some View {
+        HStack {
+            ForEach(DrawingTool.allCases, id: \.self) { tool in
+                Button {
+                    engine.currentTool = tool
+                } label: {
+                    Image(systemName: icon(for: tool))
+                        .foregroundStyle(engine.currentTool == tool ? .blue : .primary)
+                }
+            }
+            
+            Divider().frame(height: 24)
+            
+            ForEach(AnnotationColor.allCases, id: \.self) { color in
+                Button {
+                    engine.currentColor = color
+                } label: {
+                    Circle()
+                        .fill(Color(cgColor: color.cgColor))
+                        .frame(width: 24, height: 24)
+                        .overlay {
+                            if engine.currentColor == color {
+                                Circle().stroke(.primary, lineWidth: 2)
+                            }
+                        }
+                }
+            }
+            
+            Spacer()
+            
+            Button("Undo", systemImage: "arrow.uturn.backward") { engine.undo() }
+            Button("Clear", systemImage: "trash") { engine.clearAll() }
+        }
+        .buttonStyle(.bordered)
+    }
+    
+    func icon(for tool: DrawingTool) -> String {
+        switch tool {
+        case .pointer: "arrow.up.left"
+        case .freehand: "scribble"
+        case .line: "line.diagonal"
+        case .circle: "circle"
+        case .rectangle: "rectangle"
+        case .angle: "angle"
+        case .eraser: "eraser"
+        }
+    }
+}
+
+struct AnnotationOverlay: View {
+    @ObservedObject var engine: AnnotationEngine
+    let frameTime: Double
+    @State private var dragMode: DragMode = .none
+    @State private var dragStarted = false
+    @State private var dragTravel: CGFloat = 0
+    @State private var isResizing = false
+    @State private var isRotating = false
+    @State private var gestureInterrupted = false
+
+    private enum DragMode { case none, drawing, moving }
+    private static let tapThreshold: CGFloat = 5
+    
+    var body: some View {
+        Canvas { context, size in
+            // Show annotations for the whole video, not only the frame they were drawn on.
+            for annotation in engine.annotations {
+                var path = Path()
+                let shape = buildPath(&path, for: annotation.type)
+                let color = Color(cgColor: annotation.color.cgColor)
+                
+                if annotation.id == engine.selectedID {
+                    // Glow in a black-to-white gradient, so it stands out on light and dark video alike.
+                    let glow = GraphicsContext.Shading.linearGradient(
+                        Gradient(colors: [.white, .black]),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: size.width, y: size.height)
+                    )
+                    context.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 5))
+                        layer.stroke(shape, with: glow, lineWidth: annotation.lineWidth + 10)
+                    }
+                }
+                context.stroke(shape, with: .color(color), lineWidth: annotation.lineWidth)
+                
+                if case .angle(_, let p2, _) = annotation.type,
+                   let angle = engine.angleValue(for: annotation) {
+                    context.draw(Text("\(Int(angle))°").font(.caption), at: p2)
+                }
+            }
+
+            // Live preview of the stroke being drawn.
+            if let preview = engine.inProgressType {
+                var path = Path()
+                context.stroke(
+                    buildPath(&path, for: preview),
+                    with: .color(Color(cgColor: engine.currentColor.cgColor)),
+                    lineWidth: engine.lineWidth
+                )
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    guard !isResizing, !isRotating, !gestureInterrupted else { return }
+                    if !dragStarted {
+                        dragStarted = true
+                        dragMode = startDrag(at: value.startLocation)
+                    } else {
+                        dragTravel = max(dragTravel, hypot(
+                            value.location.x - value.startLocation.x,
+                            value.location.y - value.startLocation.y
+                        ))
+                        switch dragMode {
+                        case .moving: engine.updateMove(translation: value.translation)
+                        case .drawing: engine.continueStroke(to: value.location)
+                        case .none: break
+                        }
+                    }
+                }
+                .onEnded { value in
+                    defer {
+                        dragMode = .none
+                        dragStarted = false
+                        dragTravel = 0
+                        gestureInterrupted = false
+                    }
+                    guard !gestureInterrupted else { return }
+                    let isTap = dragTravel < Self.tapThreshold
+                    switch dragMode {
+                    case .moving:
+                        engine.updateMove(translation: isTap ? .zero : value.translation)
+                        engine.endMove()
+                        if isTap { engine.handleTap(at: value.location) }
+                    case .drawing:
+                        if isTap {
+                            engine.cancelStroke()
+                            engine.handleTap(at: value.location)
+                        } else {
+                            engine.endStroke(frameTime: frameTime)
+                        }
+                    case .none:
+                        engine.handleTap(at: value.location)
+                    }
+                }
+        )
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onChanged { value in
+                    guard engine.selectedID != nil else { return }
+                    if !isResizing {
+                        isResizing = true
+                        interruptDrag()
+                        engine.beginResize()
+                    }
+                    engine.updateResize(scale: value.magnification)
+                }
+                .onEnded { _ in
+                    isResizing = false
+                    engine.endResize()
+                }
+        )
+        .simultaneousGesture(
+            RotateGesture()
+                .onChanged { value in
+                    guard engine.selectedID != nil else { return }
+                    if !isRotating {
+                        isRotating = true
+                        interruptDrag()
+                        engine.beginRotate()
+                    }
+                    engine.updateRotate(angle: CGFloat(value.rotation.radians))
+                }
+                .onEnded { _ in
+                    isRotating = false
+                    engine.endRotate()
+                }
+        )
+    }
+
+    /// Stops any move or stroke in progress so a pinch or twist can take over the selection.
+    private func interruptDrag() {
+        gestureInterrupted = true
+        switch dragMode {
+        case .drawing: engine.cancelStroke()
+        case .moving: engine.endMove()
+        case .none: break
+        }
+        dragMode = .none
+    }
+
+    /// Decides once, from where the drag started, whether it moves the selection, draws, or does nothing.
+    private func startDrag(at start: CGPoint) -> DragMode {
+        if let selected = engine.selectedAnnotation,
+           AnnotationGeometry.hitTest(selected.type, lineWidth: selected.lineWidth, at: start) {
+            engine.beginMove()
+            return .moving
+        }
+        if engine.currentTool == .pointer {
+            // The pointer selects whatever is under the finger and moves it.
+            guard let hit = AnnotationGeometry.hit(in: engine.annotations, at: start) else { return .none }
+            engine.select(hit)
+            engine.beginMove()
+            return .moving
+        }
+        guard engine.currentTool != .eraser else { return .none }
+        engine.beginStroke(at: start)
+        return .drawing
+    }
+    
+    func buildPath(_ path: inout Path, for type: AnnotationType) -> Path {
+        switch type {
+        case .freehand(let points):
+            if let first = points.first {
+                path.move(to: first)
+                points.dropFirst().forEach { path.addLine(to: $0) }
+            }
+        case .line(let start, let end):
+            path.move(to: start)
+            path.addLine(to: end)
+        case .circle(let center, let radius):
+            path.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        case .rectangle(let rect):
+            path.addRect(rect)
+        case .angle(let p1, let p2, let p3):
+            path.move(to: p1)
+            path.addLine(to: p2)
+            path.addLine(to: p3)
+        }
+        return path
+    }
+}

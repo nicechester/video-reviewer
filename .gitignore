@@ -1,0 +1,12 @@
+# macOS
+.DS_Store
+**/.DS_Store
+
+# App Store screenshots (kept out of the repo)
+ios/screenshots/
+
+# Xcode / Swift build output and per-user state
+.build/
+DerivedData/
+xcuserdata/
+.swiftpm/

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSCameraUsageDescription</key>
+	<string>VideoReviewer needs camera access to record your training sessions.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>VideoReviewer needs microphone access to record audio with your videos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>VideoReviewer needs photo library access to import and save videos.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>VideoReviewer saves trimmed videos to your photo library.</string>
+</dict>
+</plist>
