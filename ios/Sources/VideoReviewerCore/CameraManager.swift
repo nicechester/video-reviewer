@@ -59,6 +59,9 @@ public final class CameraManager: NSObject {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
+        // Stop AVCaptureSession from reconfiguring the shared AVAudioSession, which would break the voice listener's audio input.
+        session.automaticallyConfiguresApplicationAudioSession = false
+
         // .inputPriority lets device.activeFormat decide resolution; a fixed preset would override it.
         session.sessionPreset = .inputPriority
         session.inputs.forEach { session.removeInput($0) }

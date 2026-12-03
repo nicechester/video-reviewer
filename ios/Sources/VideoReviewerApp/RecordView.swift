@@ -1,6 +1,19 @@
 import SwiftUI
 import AVFoundation
+import Combine
 import UIKit
+
+enum TriggerMode: String, CaseIterable {
+    case manual, motion, voice
+
+    var label: String {
+        switch self {
+        case .manual: return "Manual"
+        case .motion: return "Motion"
+        case .voice: return "Voice"
+        }
+    }
+}
 
 struct RecordView: View {
     @StateObject private var viewModel = RecordViewModel()
@@ -13,29 +26,35 @@ struct RecordView: View {
 
                 VStack {
                     HStack {
-                        Picker("FPS", selection: $viewModel.selectedFrameRate) {
-                            ForEach(viewModel.availableFrameRates, id: \.self) { rate in
-                                Text("\(rate.rawValue) FPS").tag(rate)
+                        if !viewModel.availableFrameRates.isEmpty {
+                            Picker("FPS", selection: $viewModel.selectedFrameRate) {
+                                ForEach(viewModel.availableFrameRates, id: \.self) { rate in
+                                    Text("\(rate.rawValue) FPS").tag(rate)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .tint(.white)
+                            .disabled(viewModel.isRecording)
+                            .padding(8)
+                            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                        }
+
+                        Picker("Trigger", selection: $viewModel.triggerMode) {
+                            ForEach(TriggerMode.allCases, id: \.self) { mode in
+                                Text(mode.label)
+                                    .tag(mode)
+                                    .disabled(mode == .motion && !viewModel.motionSupported)
                             }
                         }
                         .pickerStyle(.menu)
                         .tint(.white)
                         .disabled(viewModel.isRecording)
+                        .accessibilityLabel("Trigger mode")
+                        .accessibilityIdentifier("triggerModePicker")
                         .padding(8)
                         .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
 
-                        Button {
-                            viewModel.motionDetectionEnabled.toggle()
-                        } label: {
-                            Label("Auto", systemImage: "figure.walk.motion")
-                                .font(.subheadline)
-                                .foregroundStyle(viewModel.motionDetectionEnabled ? Color.cyan : Color.white)
-                                .padding(8)
-                                .background(Color.black.opacity(0.6), in: Capsule())
-                        }
-                        .disabled(!viewModel.motionSupported)
-
-                        if viewModel.motionDetectionEnabled {
+                        if viewModel.triggerMode == .motion {
                             Picker("Sensitivity", selection: $viewModel.motionSensitivity) {
                                 ForEach(MotionSensitivity.allCases, id: \.self) { sensitivity in
                                     Text(sensitivity.rawValue.capitalized).tag(sensitivity)
@@ -46,6 +65,7 @@ struct RecordView: View {
                             .padding(8)
                             .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                         }
+
                         Spacer()
 
                         Button(action: viewModel.switchCamera) {
@@ -73,8 +93,16 @@ struct RecordView: View {
                             .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                     }
 
-                    if viewModel.motionDetectionEnabled && !viewModel.isRecording {
+                    if viewModel.triggerMode == .motion && !viewModel.isRecording {
                         Text("Waiting for motion...")
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    }
+
+                    if let voiceStatus = viewModel.voiceStatusText {
+                        Text(voiceStatus)
                             .font(.subheadline)
                             .foregroundStyle(.white)
                             .padding(8)
@@ -119,28 +147,80 @@ final class RecordViewModel: ObservableObject {
             reconfigureCamera()
         }
     }
-    @Published var availableFrameRates: [FrameRate] = [.fps30, .fps60]
+    @Published var availableFrameRates: [FrameRate] = []
     @Published var cameraPosition: AVCaptureDevice.Position = .back
     @Published var canSwitchCamera = false
     @Published var recordingDuration = "00:00"
     @Published var finishedSession: VideoSession?
-    @Published var motionDetectionEnabled = false {
-        didSet { applyMotionSettings() }
+    @Published var triggerMode: TriggerMode = .manual {
+        didSet { applyTriggerMode() }
     }
     @Published var motionSensitivity: MotionSensitivity = .medium {
-        didSet { applyMotionSettings() }
+        didSet {
+            if triggerMode == .motion {
+                cameraManager.setMotionDetection(enabled: true, sensitivity: motionSensitivity)
+            }
+        }
     }
     @Published var motionSupported = true
+    @Published var voiceState: VoiceCommandListener.State = .idle
 
     let cameraManager = CameraManager()
+    private let voiceListener = VoiceCommandListener()
     private var recordingTimer: Timer?
     private var recordingStart: Date?
     private var configured = false
     private var autoStarted = false
     private var preferredFrameRate: FrameRate = .fps240
     private var isSyncingFrameRate = false
+    private var isViewVisible = false
+    private var cancellables = Set<AnyCancellable>()
+
+    var voiceStatusText: String? {
+        switch voiceState {
+        case .idle:
+            return nil
+        case .listening:
+            return isRecording ? "Say \"ok\" to stop" : "Say \"ready\" to start"
+        case .denied:
+            return "Microphone/Speech access denied"
+        case .unavailable:
+            return "Voice unavailable on this device"
+        }
+    }
+
+    init() {
+        voiceListener.onStateChange = { [weak self] state in
+            self?.voiceState = state
+        }
+        voiceListener.onCommand = { [weak self] command in
+            guard let self else { return }
+            switch command {
+            case .start:
+                guard self.triggerMode == .voice, !self.isRecording else { return }
+                self.beginRecording(fromMotion: false)
+            case .stop:
+                guard self.triggerMode == .voice, self.isRecording else { return }
+                self.endRecording()
+            }
+        }
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.voiceListener.stop() }
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.triggerMode == .voice, self.isViewVisible else { return }
+                    self.startVoiceListening()
+                }
+            }
+            .store(in: &cancellables)
+    }
 
     func setup() {
+        isViewVisible = true
         cameraManager.delegate = self
         if !configured {
             try? cameraManager.configure(frameRate: selectedFrameRate)
@@ -156,12 +236,14 @@ final class RecordViewModel: ObservableObject {
             configured = true
         }
         cameraManager.start()
-        if motionDetectionEnabled {
-            cameraManager.setMotionDetection(enabled: true, sensitivity: motionSensitivity)
+        if triggerMode != .manual {
+            applyTriggerMode()
         }
     }
 
     func stop() {
+        isViewVisible = false
+        voiceListener.stop()
         cameraManager.stop()
         UIApplication.shared.isIdleTimerDisabled = false
     }
@@ -180,6 +262,7 @@ final class RecordViewModel: ObservableObject {
         startTimer()
         isRecording = true
         autoStarted = fromMotion
+        voiceListener.noteRecordingStarted()
     }
 
     private func endRecording() {
@@ -193,8 +276,8 @@ final class RecordViewModel: ObservableObject {
         guard !isRecording, canSwitchCamera else { return }
         do {
             let applied = try cameraManager.switchCamera(preferred: preferredFrameRate)
-            setDisplayedFrameRate(applied)
             availableFrameRates = cameraManager.supportedFrameRates()
+            setDisplayedFrameRate(applied)
             cameraPosition = cameraManager.currentPosition
             motionSupported = cameraManager.motionDetectionSupported
         } catch {
@@ -211,7 +294,7 @@ final class RecordViewModel: ObservableObject {
     private func reconfigureCamera() {
         do {
             try cameraManager.configure(frameRate: selectedFrameRate)
-            if motionDetectionEnabled {
+            if triggerMode == .motion {
                 cameraManager.setMotionDetection(enabled: true, sensitivity: motionSensitivity)
             }
         } catch {
@@ -219,9 +302,31 @@ final class RecordViewModel: ObservableObject {
         }
     }
 
-    private func applyMotionSettings() {
-        cameraManager.setMotionDetection(enabled: motionDetectionEnabled, sensitivity: motionSensitivity)
-        UIApplication.shared.isIdleTimerDisabled = motionDetectionEnabled
+    private func applyTriggerMode() {
+        switch triggerMode {
+        case .manual:
+            cameraManager.setMotionDetection(enabled: false, sensitivity: motionSensitivity)
+            voiceListener.stop()
+        case .motion:
+            voiceListener.stop()
+            cameraManager.setMotionDetection(enabled: true, sensitivity: motionSensitivity)
+        case .voice:
+            cameraManager.setMotionDetection(enabled: false, sensitivity: motionSensitivity)
+            startVoiceListening()
+        }
+        UIApplication.shared.isIdleTimerDisabled = triggerMode != .manual
+    }
+
+    private func startVoiceListening() {
+        voiceListener.requestAuthorization { [weak self] granted in
+            guard let self, self.triggerMode == .voice, self.isViewVisible else { return }
+            if granted {
+                self.voiceListener.start(isRecording: { [weak self] in self?.isRecording ?? false })
+            } else {
+                self.triggerMode = .manual
+                self.voiceState = .denied
+            }
+        }
     }
 
     private func startTimer() {
@@ -262,7 +367,7 @@ extension RecordViewModel: CameraManagerDelegate {
 
     nonisolated func cameraManagerDidDetectMotionStart(_ manager: CameraManager) {
         Task { @MainActor in
-            guard motionDetectionEnabled, !isRecording else { return }
+            guard triggerMode == .motion, !isRecording else { return }
             beginRecording(fromMotion: true)
         }
     }

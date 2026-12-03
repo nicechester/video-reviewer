@@ -76,6 +76,8 @@ ios/
 The app requires:
 - Camera access (recording)
 - Microphone access (audio recording)
+- Speech Recognition (on-device, used only for voice control)
+- Voice control: with the trigger mode set to Voice, say "ready" to start and "ok" to stop recording
 - Photo library access (import/export)
 
 ## License
