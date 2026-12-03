@@ -33,14 +33,36 @@ public final class CameraManager: NSObject {
     public private(set) var motionDetectionSupported = true
     public private(set) var currentPosition: AVCaptureDevice.Position = .back
 
+    /// Some devices report a videoMaxZoomFactor of 100+, which is unusable for handheld video.
+    static let zoomCap: CGFloat = 10.0
+
     public var canSwitchCamera: Bool {
         device(at: .front) != nil && device(at: .back) != nil
+    }
+
+    public var maxZoomFactor: CGFloat {
+        guard let device = currentDevice else { return 1 }
+        return min(device.activeFormat.videoMaxZoomFactor, Self.zoomCap)
+    }
+
+    public var minZoomFactor: CGFloat {
+        guard let device = currentDevice else { return 1 }
+        return minimumZoom(of: device)
+    }
+
+    public var zoomFactor: CGFloat {
+        currentDevice?.videoZoomFactor ?? 1
+    }
+
+    public var supportsZoom: Bool {
+        maxZoomFactor > minZoomFactor
     }
 
     private let session = AVCaptureSession()
     private var videoOutput: AVCaptureMovieFileOutput?
     private var videoDataOutput: AVCaptureVideoDataOutput?
     private var currentDevice: AVCaptureDevice?
+    private var subjectAreaObserver: NSObjectProtocol?
 
     private let motionQueue = DispatchQueue(label: "motion.analysis", qos: .utility)
     private var motionDetector = MotionDetector()
@@ -54,6 +76,10 @@ public final class CameraManager: NSObject {
         layer.videoGravity = .resizeAspectFill
         return layer
     }()
+
+    deinit {
+        tearDownSubjectAreaObserver()
+    }
 
     public func configure(frameRate: FrameRate = .fps60) throws {
         session.beginConfiguration()
@@ -71,6 +97,7 @@ public final class CameraManager: NSObject {
         guard let device = device(at: currentPosition) else {
             throw CameraError.deviceNotFound
         }
+        tearDownSubjectAreaObserver()
         currentDevice = device
 
         let input = try AVCaptureDeviceInput(device: device)
@@ -94,6 +121,11 @@ public final class CameraManager: NSObject {
         }
 
         try configureFrameRate(frameRate, for: device)
+
+        if !isRecording {
+            resetZoom()
+            resetFocusToContinuous()
+        }
     }
 
     public func switchCamera(preferred: FrameRate) throws -> FrameRate {
@@ -124,9 +156,12 @@ public final class CameraManager: NSObject {
         }
         session.commitConfiguration()
 
+        tearDownSubjectAreaObserver()
         currentDevice = newDevice
         currentPosition = target
         applyConnectionSettings()
+        resetZoom()
+        resetFocusToContinuous()
 
         if motionEnabled {
             let threshold = motionSensitivity.threshold
@@ -200,19 +235,104 @@ public final class CameraManager: NSObject {
         DispatchQueue.global(qos: .userInitiated).async { self.session.stopRunning() }
     }
 
-    public func focus(at point: CGPoint) {
-        guard let device = currentDevice else { return }
+    public func setZoom(_ factor: CGFloat) {
+        guard let device = currentDevice, supportsZoom else { return }
+        let clamped = clampZoomFactor(factor, min: minZoomFactor, max: maxZoomFactor)
+        do { try device.lockForConfiguration() } catch { return }
+        defer { device.unlockForConfiguration() }
+        device.videoZoomFactor = clamped
+        resetMotionAnalysisIfEnabled()
+    }
+
+    @discardableResult
+    public func focus(at point: CGPoint) -> Bool {
+        guard let device = currentDevice else { return false }
         let focusPoint = previewLayer.captureDevicePointConverted(fromLayerPoint: point)
-        try? device.lockForConfiguration()
-        if device.isFocusPointOfInterestSupported {
+        do { try device.lockForConfiguration() } catch { return false }
+        defer { device.unlockForConfiguration() }
+
+        var applied = false
+        if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus) {
             device.focusPointOfInterest = focusPoint
             device.focusMode = .autoFocus
+            applied = true
         }
-        if device.isExposurePointOfInterestSupported {
+        if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.autoExpose) {
             device.exposurePointOfInterest = focusPoint
             device.exposureMode = .autoExpose
+            applied = true
         }
-        device.unlockForConfiguration()
+        guard applied else { return false }
+
+        device.isSubjectAreaChangeMonitoringEnabled = true
+        observeSubjectAreaChanges(of: device)
+        resetMotionAnalysisIfEnabled()
+        return true
+    }
+
+    public func resetFocusToContinuous() {
+        restoreContinuousFocus()
+        tearDownSubjectAreaObserver()
+    }
+
+    private func restoreContinuousFocus() {
+        guard let device = currentDevice else { return }
+        do { try device.lockForConfiguration() } catch { return }
+        defer { device.unlockForConfiguration() }
+
+        if device.isFocusModeSupported(.continuousAutoFocus) {
+            device.focusMode = .continuousAutoFocus
+        }
+        if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+        }
+        device.isSubjectAreaChangeMonitoringEnabled = false
+        if device.isFocusPointOfInterestSupported {
+            device.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+        }
+        if device.isExposurePointOfInterestSupported {
+            device.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+        }
+    }
+
+    private func observeSubjectAreaChanges(of device: AVCaptureDevice) {
+        tearDownSubjectAreaObserver()
+        subjectAreaObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureDevice.subjectAreaDidChangeNotification,
+            object: device,
+            queue: .main
+        ) { [weak self] _ in
+            self?.restoreContinuousFocus()
+        }
+    }
+
+    private func tearDownSubjectAreaObserver() {
+        if let subjectAreaObserver {
+            NotificationCenter.default.removeObserver(subjectAreaObserver)
+        }
+        subjectAreaObserver = nil
+    }
+
+    private func resetZoom() {
+        guard let device = currentDevice else { return }
+        do { try device.lockForConfiguration() } catch { return }
+        defer { device.unlockForConfiguration() }
+        device.videoZoomFactor = minimumZoom(of: device)
+    }
+
+    private func minimumZoom(of device: AVCaptureDevice) -> CGFloat {
+        if #available(iOS 18.0, *) {
+            return device.minAvailableVideoZoomFactor
+        }
+        return 1
+    }
+
+    /// Zoom and focus changes can make the luma baseline jump; reset it so they don't register as motion.
+    private func resetMotionAnalysisIfEnabled() {
+        guard motionEnabled else { return }
+        motionQueue.async {
+            self.motionDetector.reset()
+        }
     }
 
     public func startRecording(to url: URL) {
