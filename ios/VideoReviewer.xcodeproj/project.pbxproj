@@ -23,6 +23,8 @@
 		A1000030 /* MotionTrigger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000030 /* MotionTrigger.swift */; };
 		A1000031 /* VideoExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000031 /* VideoExporter.swift */; };
 		A1000032 /* AnnotationGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000032 /* AnnotationGeometry.swift */; };
+		A1000033 /* VoiceCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000033 /* VoiceCommand.swift */; };
+		A1000034 /* VoiceCommandListener.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000034 /* VoiceCommandListener.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -43,6 +45,8 @@
 		A2000030 /* MotionTrigger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionTrigger.swift; sourceTree = "<group>"; };
 		A2000031 /* VideoExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoExporter.swift; sourceTree = "<group>"; };
 		A2000032 /* AnnotationGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationGeometry.swift; sourceTree = "<group>"; };
+		A2000033 /* VoiceCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCommand.swift; sourceTree = "<group>"; };
+		A2000034 /* VoiceCommandListener.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCommandListener.swift; sourceTree = "<group>"; };
 		A3000001 /* VideoReviewer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VideoReviewer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -117,6 +121,8 @@
 				A2000030 /* MotionTrigger.swift */,
 				A2000031 /* VideoExporter.swift */,
 				A2000032 /* AnnotationGeometry.swift */,
+				A2000033 /* VoiceCommand.swift */,
+				A2000034 /* VoiceCommandListener.swift */,
 			);
 			path = VideoReviewerCore;
 			sourceTree = "<group>";
@@ -205,6 +211,8 @@
 				A1000030 /* MotionTrigger.swift in Sources */,
 				A1000031 /* VideoExporter.swift in Sources */,
 				A1000032 /* AnnotationGeometry.swift in Sources */,
+				A1000033 /* VoiceCommand.swift in Sources */,
+				A1000034 /* VoiceCommandListener.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -336,14 +344,15 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_TEAM = K92B539W6W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Resources/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Video Reviewer";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSCameraUsageDescription = "VideoReviewer needs camera access to record your training sessions.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "VideoReviewer needs microphone access to record audio with your videos.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "VideoReviewer listens for the voice commands 'ready' and 'ok' to start and stop recording.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "VideoReviewer uses on-device speech recognition to start and stop recording when you say 'ready' and 'ok'.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "VideoReviewer saves trimmed videos to your photo library.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "VideoReviewer needs photo library access to import and save videos.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -355,7 +364,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4;
+				MARKETING_VERSION = 1.5;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nicechester.videoreviewer;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -372,14 +381,15 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_TEAM = K92B539W6W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Resources/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Video Reviewer";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSCameraUsageDescription = "VideoReviewer needs camera access to record your training sessions.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "VideoReviewer needs microphone access to record audio with your videos.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "VideoReviewer listens for the voice commands 'ready' and 'ok' to start and stop recording.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "VideoReviewer uses on-device speech recognition to start and stop recording when you say 'ready' and 'ok'.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "VideoReviewer saves trimmed videos to your photo library.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "VideoReviewer needs photo library access to import and save videos.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -391,7 +401,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4;
+				MARKETING_VERSION = 1.5;
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.nicechester.videoreviewer;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

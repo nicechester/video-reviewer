@@ -5,7 +5,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>VideoReviewer needs camera access to record your training sessions.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>VideoReviewer needs microphone access to record audio with your videos.</string>
+	<string>VideoReviewer listens for the voice commands 'ready' and 'ok' to start and stop recording.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>VideoReviewer uses on-device speech recognition to start and stop recording when you say 'ready' and 'ok'.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>VideoReviewer needs photo library access to import and save videos.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
