@@ -386,6 +386,8 @@ struct CameraPreviewView: UIViewRepresentable {
         let view = PreviewContainerView()
         view.previewLayer = cameraManager.previewLayer
         view.onTap = { cameraManager.focus(at: $0) }
+        view.currentZoom = { cameraManager.zoomFactor }
+        view.onPinch = { cameraManager.setZoom($0) }
         return view
     }
 
@@ -401,12 +403,16 @@ class PreviewContainerView: UIView {
             }
         }
     }
-    var onTap: ((CGPoint) -> Void)?
+    var onTap: ((CGPoint) -> Bool)?
+    var onPinch: ((CGFloat) -> Void)?
+    var currentZoom: (() -> CGFloat)?
+    private var zoomBase: CGFloat = 1
     private var focusIndicator: UIView?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
+        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(handlePinch)))
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -420,8 +426,19 @@ class PreviewContainerView: UIView {
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         let point = gesture.location(in: self)
-        onTap?(point)
+        guard onTap?(point) == true else { return }
         showFocusIndicator(at: point)
+    }
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            zoomBase = currentZoom?() ?? 1
+        case .changed:
+            onPinch?(zoomBase * gesture.scale)
+        default:
+            break
+        }
     }
 
     private func showFocusIndicator(at point: CGPoint) {
@@ -431,6 +448,8 @@ class PreviewContainerView: UIView {
         indicator.layer.borderColor = UIColor.yellow.cgColor
         indicator.layer.borderWidth = 2
         indicator.alpha = 0
+        indicator.isUserInteractionEnabled = false
+        indicator.accessibilityElementsHidden = true
         addSubview(indicator)
         focusIndicator = indicator
 

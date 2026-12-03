@@ -25,6 +25,7 @@
 		A1000032 /* AnnotationGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000032 /* AnnotationGeometry.swift */; };
 		A1000033 /* VoiceCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000033 /* VoiceCommand.swift */; };
 		A1000034 /* VoiceCommandListener.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000034 /* VoiceCommandListener.swift */; };
+		A1000035 /* ZoomMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000035 /* ZoomMath.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -47,6 +48,7 @@
 		A2000032 /* AnnotationGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationGeometry.swift; sourceTree = "<group>"; };
 		A2000033 /* VoiceCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCommand.swift; sourceTree = "<group>"; };
 		A2000034 /* VoiceCommandListener.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCommandListener.swift; sourceTree = "<group>"; };
+		A2000035 /* ZoomMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoomMath.swift; sourceTree = "<group>"; };
 		A3000001 /* VideoReviewer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VideoReviewer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -123,6 +125,7 @@
 				A2000032 /* AnnotationGeometry.swift */,
 				A2000033 /* VoiceCommand.swift */,
 				A2000034 /* VoiceCommandListener.swift */,
+				A2000035 /* ZoomMath.swift */,
 			);
 			path = VideoReviewerCore;
 			sourceTree = "<group>";
@@ -213,6 +216,7 @@
 				A1000032 /* AnnotationGeometry.swift in Sources */,
 				A1000033 /* VoiceCommand.swift in Sources */,
 				A1000034 /* VoiceCommandListener.swift in Sources */,
+				A1000035 /* ZoomMath.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
