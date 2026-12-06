@@ -309,7 +309,11 @@ struct ReviewView: View {
 
             VStack(spacing: 12) {
                 if showAnnotationTools {
-                    AnnotationToolbar(engine: annotations)
+                    // Scroll horizontally so the toolbar can't widen the layout and shift the video.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        AnnotationToolbar(engine: annotations)
+                            .padding(.horizontal)
+                    }
                 }
                 PlaybackControls(player: player, trimEditing: false)
             }
