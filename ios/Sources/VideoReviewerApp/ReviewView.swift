@@ -7,7 +7,8 @@ struct ReviewView: View {
     let session: VideoSession
     @StateObject private var player = VideoPlayerController()
     @StateObject private var annotations = AnnotationEngine()
-    @State private var showAnnotationTools = false
+    @State private var showAnnotationTools = true
+    @State private var showToolStrip = false
     @Environment(\.dismiss) private var dismiss
     @State private var showCompare = false
     @State private var showDeleteConfirm = false
@@ -19,28 +20,55 @@ struct ReviewView: View {
     @State private var displayName: String?
     @State private var isFullScreen = false
     @State private var showControls = true
+    @State private var topIconsExpanded = false
     @State private var isRenamingTitle = false
     @State private var renameDraft = ""
     @FocusState private var titleFocused: Bool
 
     private var title: String { displayName ?? session.name }
 
+    /// The annotation overlay over the video. Its taps collapse the action group, and in full screen a tap on
+    /// empty video shows or hides the controls.
+    private var annotationLayer: some View {
+        AnnotationOverlay(
+            engine: annotations,
+            frameTime: player.currentTime.seconds,
+            videoSize: player.videoSize,
+            onTap: { collapseTopIcons() },
+            onTapEmpty: { if isFullScreen { showControls.toggle() } }
+        )
+        .allowsHitTesting(showAnnotationTools)
+    }
+
+    @ViewBuilder
+    private var topOverlay: some View {
+        if !isFullScreen {
+            topIconGroup.padding(12)
+        }
+    }
+
+    @ViewBuilder
+    private var bottomOverlay: some View {
+        if !isFullScreen {
+            circleButton(systemImage: "arrow.up.left.and.arrow.down.right", label: "Full screen") {
+                showControls = true
+                isFullScreen = true
+            }
+            .disabled(player.duration == .zero)
+            .padding(12)
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 ZStack {
                     VideoPlayerView(player: player)
-                    if isFullScreen {
-                        // Taps on the video show or hide the controls. Annotation mode takes the taps instead.
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture { showControls.toggle() }
-                            .allowsHitTesting(!showAnnotationTools)
-                    }
-                    AnnotationOverlay(engine: annotations, frameTime: player.currentTime.seconds, videoSize: player.videoSize)
-                        .allowsHitTesting(showAnnotationTools)
+                    annotationLayer
                     if isFullScreen { fullScreenControls }
                 }
+                .overlay(alignment: .topTrailing) { topOverlay }
+                .overlay(alignment: .bottomTrailing) { bottomOverlay }
                 .ignoresSafeArea(edges: isFullScreen ? .all : [])
                 .frame(maxWidth: .infinity)
                 .frame(height: isFullScreen ? nil : geo.size.height * 0.65)
@@ -49,6 +77,8 @@ struct ReviewView: View {
                 if !isFullScreen {
                     PlaybackControls(player: player, trimEditing: trimEditing)
                         .padding()
+                        .contentShape(Rectangle())
+                        .onTapGesture { collapseTopIcons() }
                 }
 
                 if !isFullScreen {
@@ -59,15 +89,10 @@ struct ReviewView: View {
                     )
                     .padding(.horizontal)
                     .padding(.bottom)
+                    .contentShape(Rectangle())
+                    .onTapGesture { collapseTopIcons() }
                 }
 
-                if showAnnotationTools && !isFullScreen {
-                    // Scroll horizontally so the toolbar can't widen the layout and shift the video.
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        AnnotationToolbar(engine: annotations)
-                            .padding(.horizontal)
-                    }
-                }
                 
                 if !isFullScreen {
                     Spacer()
@@ -120,53 +145,6 @@ struct ReviewView: View {
                         .accessibilityHint("Press and hold to rename")
                 }
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    showDeleteConfirm = true
-                } label: {
-                    Image(systemName: "trash")
-                        .foregroundStyle(.red)
-                }
-                .accessibilityLabel("Delete video")
-
-                Button {
-                    player.pause()
-                    showCompare = true
-                } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                }
-                .accessibilityLabel("Compare")
-                .disabled(!videoExists)
-
-                Button {
-                    saveAsVideo()
-                } label: {
-                    Image(systemName: exported ? "checkmark.circle.fill" : "square.and.arrow.down")
-                        .foregroundStyle(exported ? .green : .primary)
-                        .overlay {
-                            if isExporting { ProgressView() }
-                        }
-                }
-                .accessibilityLabel("Save as video to Photos")
-                .disabled(player.duration == .zero || isExporting)
-
-                Button {
-                    showControls = true
-                    isFullScreen = true
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                }
-                .accessibilityLabel("Full screen")
-                .disabled(player.duration == .zero)
-
-                Button {
-                    showAnnotationTools.toggle()
-                } label: {
-                    Image(systemName: "scribble.variable")
-                        .foregroundStyle(showAnnotationTools ? .blue : .primary)
-                }
-                .accessibilityLabel(showAnnotationTools ? "Hide annotation tools" : "Annotate")
-            }
         }
         .confirmationDialog("Delete this video?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -184,7 +162,7 @@ struct ReviewView: View {
             player.setTrim(newTrim)
             try? VideoStorageManager.shared.updateTrim(sessionID: session.id, trim: newTrim)
         }
-        .onChange(of: showAnnotationTools) { _, isShowing in
+        .onChange(of: showToolStrip) { _, isShowing in
             if !isShowing { annotations.clearSelection() }
         }
         .onDisappear {
@@ -213,9 +191,6 @@ struct ReviewView: View {
         .task {
             let fresh = VideoStorageManager.shared.loadSession(id: session.id) ?? session
             annotations.load(annotations: fresh.annotations, trim: fresh.trim)
-            if let rate = fresh.lastPlaybackRate {
-                player.setRate(rate)
-            }
             let url = VideoStorageManager.shared.videoURL(for: session)
             guard FileManager.default.fileExists(atPath: url.path) else { return }
             do {
@@ -281,47 +256,130 @@ struct ReviewView: View {
         }
     }
 
-    /// Play controls, the timeline and the annotation tools, shown over the video in full screen.
-    /// They stay up while annotation mode is on, so the tools are always reachable.
-    private var fullScreenControls: some View {
-        let visible = showControls || showAnnotationTools
-        return VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Button {
-                    showAnnotationTools.toggle()
-                } label: {
-                    Image(systemName: "scribble.variable")
-                        .foregroundStyle(showAnnotationTools ? .blue : .primary)
-                }
-                .accessibilityLabel(showAnnotationTools ? "Hide annotation tools" : "Annotate")
-                Button {
-                    isFullScreen = false
-                } label: {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                }
-                .accessibilityLabel("Exit full screen")
+    /// Collapses the action group and hides the tool strip. Annotation mode itself stays on.
+    private func collapseTopIcons() {
+        topIconsExpanded = false
+        showToolStrip = false
+    }
+
+    /// The video's actions at the top right of the clip. The circle expands the actions vertically beneath it.
+    /// Annotate's tool row expands horizontally beside its icon.
+    private var topIconGroup: some View {
+        VStack(alignment: .trailing, spacing: 12) {
+            Button {
+                topIconsExpanded.toggle()
+                if !topIconsExpanded { showToolStrip = false }
+            } label: {
+                Image(systemName: topIconsExpanded ? "xmark" : "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
             }
-            .buttonStyle(.bordered)
+            .accessibilityLabel(topIconsExpanded ? "Collapse actions" : "Expand actions")
+
+            if topIconsExpanded {
+                circleButton(systemImage: "trash", tint: .red, label: "Delete video") {
+                    showDeleteConfirm = true
+                }
+
+                circleButton(systemImage: "rectangle.split.2x1", label: "Compare") {
+                    player.pause()
+                    showCompare = true
+                }
+                .disabled(!videoExists)
+
+                circleButton(
+                    systemImage: exported ? "checkmark.circle.fill" : "square.and.arrow.down",
+                    tint: exported ? .green : .primary,
+                    label: "Save as video to Photos"
+                ) {
+                    saveAsVideo()
+                }
+                .disabled(player.duration == .zero || isExporting)
+
+                // The annotation tools are their own panel, to the left of the annotate icon. The panel is one
+                // icon tall and widens leftward.
+                HStack(spacing: 10) {
+                    if showToolStrip {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            AnnotationToolbar(engine: annotations)
+                                .padding(.horizontal, 10)
+                        }
+                        .frame(maxWidth: 240)
+                        .frame(height: 44)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    circleButton(
+                        systemImage: "scribble.variable",
+                        tint: showToolStrip ? .blue : .primary,
+                        label: showToolStrip ? "Hide annotation tools" : "Annotate"
+                    ) {
+                        showToolStrip.toggle()
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .animation(.easeInOut(duration: 0.2), value: topIconsExpanded)
+        .animation(.easeInOut(duration: 0.2), value: showToolStrip)
+    }
+
+    /// Controls over the video in full screen: exit at the top right, the annotation panel beneath it,
+    /// and the play controls at the bottom. Everything stays up while annotation mode is on.
+    private var fullScreenControls: some View {
+        let visible = showControls
+        return VStack(spacing: 0) {
+            HStack(alignment: .top) {
+                Spacer()
+                VStack(alignment: .trailing, spacing: 12) {
+                    circleButton(systemImage: "arrow.down.right.and.arrow.up.left", label: "Exit full screen") {
+                        isFullScreen = false
+                    }
+                    annotationPanel
+                }
+            }
             .padding()
 
             Spacer()
 
-            VStack(spacing: 12) {
-                if showAnnotationTools {
-                    // Scroll horizontally so the toolbar can't widen the layout and shift the video.
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        AnnotationToolbar(engine: annotations)
-                            .padding(.horizontal)
-                    }
-                }
-                PlaybackControls(player: player, trimEditing: false)
-            }
-            .padding()
-            .background(.ultraThinMaterial)
+            PlaybackControls(player: player, trimEditing: false)
+                .padding()
+                .background(.ultraThinMaterial)
         }
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
+    }
+
+    /// The annotation tools as one circle button. Tapping it expands the tools as a column beneath it.
+    private var annotationPanel: some View {
+        VStack(alignment: .trailing, spacing: 12) {
+            circleButton(
+                systemImage: "scribble.variable",
+                tint: showToolStrip ? .blue : .primary,
+                label: showToolStrip ? "Collapse annotation tools" : "Expand annotation tools"
+            ) {
+                showToolStrip.toggle()
+            }
+            if showToolStrip {
+                ScrollView(.vertical, showsIndicators: false) {
+                    AnnotationToolbar(engine: annotations, axis: .vertical)
+                        .padding(12)
+                }
+                .frame(maxHeight: 360)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+    }
+
+    private func circleButton(systemImage: String, tint: Color = .primary, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .accessibilityLabel(label)
     }
 
     /// Remembers where playback stopped so the video resumes there next time. Annotations are never saved.
@@ -530,9 +588,12 @@ private enum PhotoLibrarySaver {
 
 struct AnnotationToolbar: View {
     @ObservedObject var engine: AnnotationEngine
-    
+    /// `.vertical` stacks the tools in a column, for the expandable panel in full screen.
+    var axis: Axis = .horizontal
+
     var body: some View {
-        HStack {
+        let layout = axis == .vertical ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
             ForEach(DrawingTool.allCases, id: \.self) { tool in
                 Button {
                     engine.currentTool = tool
@@ -541,9 +602,9 @@ struct AnnotationToolbar: View {
                         .foregroundStyle(engine.currentTool == tool ? .blue : .primary)
                 }
             }
-            
-            Divider().frame(height: 24)
-            
+
+            Divider().frame(width: axis == .vertical ? 24 : nil, height: axis == .vertical ? nil : 24)
+
             ForEach(AnnotationColor.allCases, id: \.self) { color in
                 Button {
                     engine.currentColor = color
@@ -558,15 +619,28 @@ struct AnnotationToolbar: View {
                         }
                 }
             }
-            
-            Spacer()
-            
-            Button("Undo", systemImage: "arrow.uturn.backward") { engine.undo() }
-            Button("Clear", systemImage: "trash") { engine.clearAll() }
+
+            if axis == .horizontal {
+                Spacer()
+            }
+
+            Button {
+                engine.undo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .accessibilityLabel("Undo")
+
+            Button {
+                engine.clearAll()
+            } label: {
+                Image(systemName: "trash")
+            }
+            .accessibilityLabel("Clear")
         }
         .buttonStyle(.bordered)
     }
-    
+
     func icon(for tool: DrawingTool) -> String {
         switch tool {
         case .pointer: "arrow.up.left"
@@ -599,6 +673,19 @@ struct AnnotationOverlay: View {
     static func videoRect(for videoSize: CGSize, in container: CGSize) -> CGRect {
         guard videoSize.width > 0, videoSize.height > 0 else { return CGRect(origin: .zero, size: container) }
         return AVMakeRect(aspectRatio: videoSize, insideRect: CGRect(origin: .zero, size: container))
+    }
+
+    /// Called for every tap on the video.
+    var onTap: (() -> Void)? = nil
+    /// Called for a tap that lands on no annotation.
+    var onTapEmpty: (() -> Void)? = nil
+
+    /// Handles a tap, reporting it through `onTapEmpty` when it lands on nothing.
+    private func tapped(at point: CGPoint) {
+        let hit = AnnotationGeometry.hit(in: engine.annotations, at: point, pointsPerUnit: engine.pointsPerUnit)
+        engine.handleTap(at: point)
+        onTap?()
+        if hit == nil { onTapEmpty?() }
     }
 
     /// Points per annotation unit: the width of the video's displayed rect. Annotations are stored as fractions of it.
@@ -692,16 +779,16 @@ struct AnnotationOverlay: View {
                     case .moving:
                         engine.updateMove(translation: isTap ? .zero : unit(value.translation, in: rect))
                         engine.endMove()
-                        if isTap { engine.handleTap(at: unit(value.location, in: rect)) }
+                        if isTap { tapped(at: unit(value.location, in: rect)) }
                     case .drawing:
                         if isTap {
                             engine.cancelStroke()
-                            engine.handleTap(at: unit(value.location, in: rect))
+                            tapped(at: unit(value.location, in: rect))
                         } else {
                             engine.endStroke(frameTime: frameTime)
                         }
                     case .none:
-                        engine.handleTap(at: unit(value.location, in: rect))
+                        tapped(at: unit(value.location, in: rect))
                     }
                 }
         )
