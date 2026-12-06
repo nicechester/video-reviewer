@@ -8,6 +8,8 @@ public final class VideoPlayerController: ObservableObject {
     // Replays default to slow motion.
     @Published public var playbackRate: Float = 1.0
     @Published public private(set) var trim: TrimRange?
+    /// The video's displayed size, with rotation applied. `.zero` when nothing is loaded.
+    @Published public private(set) var videoSize: CGSize = .zero
     // Only turned off while editing markers, so the whole clip can be scrubbed.
     @Published public var enforcesTrim = true {
         didSet { applyForwardEndTime() }
@@ -108,10 +110,18 @@ public final class VideoPlayerController: ObservableObject {
         let loadedDuration = try await asset.load(.duration)
         let loadedTrack = try await asset.loadTracks(withMediaType: .video).first
         let rate = try await loadedTrack?.load(.nominalFrameRate) ?? 30
+        var displayedSize = CGSize.zero
+        if let loadedTrack {
+            let natural = try await loadedTrack.load(.naturalSize)
+            let transform = try await loadedTrack.load(.preferredTransform)
+            let applied = natural.applying(transform)
+            displayedSize = CGSize(width: abs(applied.width), height: abs(applied.height))
+        }
         await MainActor.run {
             self.asset = asset
             duration = loadedDuration
             videoTrack = loadedTrack
+            videoSize = displayedSize
             loadedFrameRate = rate
             self.trim = trim?.normalized
             isPlaying = false
@@ -129,6 +139,7 @@ public final class VideoPlayerController: ObservableObject {
         player.replaceCurrentItem(with: nil)
         asset = nil
         videoTrack = nil
+        videoSize = .zero
         duration = .zero
         currentTime = .zero
         isPlaying = false

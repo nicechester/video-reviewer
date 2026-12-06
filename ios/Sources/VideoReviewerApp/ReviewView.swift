@@ -17,6 +17,8 @@ struct ReviewView: View {
     @State private var exportError: String?
     @State private var showPhotosDenied = false
     @State private var displayName: String?
+    @State private var isFullScreen = false
+    @State private var showControls = true
     @State private var isRenamingTitle = false
     @State private var renameDraft = ""
     @FocusState private var titleFocused: Bool
@@ -28,24 +30,38 @@ struct ReviewView: View {
             VStack(spacing: 0) {
                 ZStack {
                     VideoPlayerView(player: player)
-                    AnnotationOverlay(engine: annotations, frameTime: player.currentTime.seconds)
+                    if isFullScreen {
+                        // Taps on the video show or hide the controls. Annotation mode takes the taps instead.
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { showControls.toggle() }
+                            .allowsHitTesting(!showAnnotationTools)
+                    }
+                    AnnotationOverlay(engine: annotations, frameTime: player.currentTime.seconds, videoSize: player.videoSize)
                         .allowsHitTesting(showAnnotationTools)
+                    if isFullScreen { fullScreenControls }
                 }
+                .ignoresSafeArea(edges: isFullScreen ? .all : [])
                 .frame(maxWidth: .infinity)
-                .frame(height: geo.size.height * 0.65)
+                .frame(height: isFullScreen ? nil : geo.size.height * 0.65)
+                .frame(maxHeight: isFullScreen ? .infinity : nil)
 
-                PlaybackControls(player: player, trimEditing: trimEditing)
-                    .padding()
+                if !isFullScreen {
+                    PlaybackControls(player: player, trimEditing: trimEditing)
+                        .padding()
+                }
 
-                TrimControls(
-                    player: player,
-                    engine: annotations,
-                    trimEditing: $trimEditing
-                )
-                .padding(.horizontal)
-                .padding(.bottom)
+                if !isFullScreen {
+                    TrimControls(
+                        player: player,
+                        engine: annotations,
+                        trimEditing: $trimEditing
+                    )
+                    .padding(.horizontal)
+                    .padding(.bottom)
+                }
 
-                if showAnnotationTools {
+                if showAnnotationTools && !isFullScreen {
                     // Scroll horizontally so the toolbar can't widen the layout and shift the video.
                     ScrollView(.horizontal, showsIndicators: false) {
                         AnnotationToolbar(engine: annotations)
@@ -53,7 +69,9 @@ struct ReviewView: View {
                     }
                 }
                 
-                Spacer()
+                if !isFullScreen {
+                    Spacer()
+                }
             }
         }
         .overlay(alignment: .top) {
@@ -70,6 +88,9 @@ struct ReviewView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: exported)
+        .animation(.easeInOut(duration: 0.25), value: isFullScreen)
+        .statusBarHidden(isFullScreen)
+        .toolbar(isFullScreen ? .hidden : .automatic, for: .navigationBar, .tabBar)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -128,6 +149,15 @@ struct ReviewView: View {
                 }
                 .accessibilityLabel("Save as video to Photos")
                 .disabled(player.duration == .zero || isExporting)
+
+                Button {
+                    showControls = true
+                    isFullScreen = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
+                .accessibilityLabel("Full screen")
+                .disabled(player.duration == .zero)
 
                 Button {
                     showAnnotationTools.toggle()
@@ -249,6 +279,45 @@ struct ReviewView: View {
                 exportError = error.localizedDescription
             }
         }
+    }
+
+    /// Play controls, the timeline and the annotation tools, shown over the video in full screen.
+    /// They stay up while annotation mode is on, so the tools are always reachable.
+    private var fullScreenControls: some View {
+        let visible = showControls || showAnnotationTools
+        return VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button {
+                    showAnnotationTools.toggle()
+                } label: {
+                    Image(systemName: "scribble.variable")
+                        .foregroundStyle(showAnnotationTools ? .blue : .primary)
+                }
+                .accessibilityLabel(showAnnotationTools ? "Hide annotation tools" : "Annotate")
+                Button {
+                    isFullScreen = false
+                } label: {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                }
+                .accessibilityLabel("Exit full screen")
+            }
+            .buttonStyle(.bordered)
+            .padding()
+
+            Spacer()
+
+            VStack(spacing: 12) {
+                if showAnnotationTools {
+                    AnnotationToolbar(engine: annotations)
+                }
+                PlaybackControls(player: player, trimEditing: false)
+            }
+            .padding()
+            .background(.ultraThinMaterial)
+        }
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
     }
 
     /// Remembers where playback stopped so the video resumes there next time. Annotations are never saved.
@@ -510,6 +579,8 @@ struct AnnotationToolbar: View {
 struct AnnotationOverlay: View {
     @ObservedObject var engine: AnnotationEngine
     let frameTime: Double
+    /// Annotations live in the video's displayed rect, so they stay on the same spot of the video at any size.
+    let videoSize: CGSize
     @State private var dragMode: DragMode = .none
     @State private var dragStarted = false
     @State private var dragTravel: CGFloat = 0
@@ -520,12 +591,39 @@ struct AnnotationOverlay: View {
     private enum DragMode { case none, drawing, moving }
     private static let tapThreshold: CGFloat = 5
     
+    /// The area the video fills inside `container`, aspect-fitted and centred, as AVPlayerViewController draws it.
+    static func videoRect(for videoSize: CGSize, in container: CGSize) -> CGRect {
+        guard videoSize.width > 0, videoSize.height > 0 else { return CGRect(origin: .zero, size: container) }
+        return AVMakeRect(aspectRatio: videoSize, insideRect: CGRect(origin: .zero, size: container))
+    }
+
+    /// Points per annotation unit: the width of the video's displayed rect. Annotations are stored as fractions of it.
+    private static func unitWidth(_ rect: CGRect) -> CGFloat {
+        max(rect.width, .ulpOfOne)
+    }
+
+    /// Converts a screen point to annotation units, relative to the video's displayed rect.
+    private func unit(_ point: CGPoint, in rect: CGRect) -> CGPoint {
+        let scale = Self.unitWidth(rect)
+        return CGPoint(x: (point.x - rect.minX) / scale, y: (point.y - rect.minY) / scale)
+    }
+
+    /// Converts a screen distance to annotation units.
+    private func unit(_ size: CGSize, in rect: CGRect) -> CGSize {
+        let scale = Self.unitWidth(rect)
+        return CGSize(width: size.width / scale, height: size.height / scale)
+    }
+
     var body: some View {
+        GeometryReader { geo in
+        let rect = Self.videoRect(for: videoSize, in: geo.size)
         Canvas { context, size in
+            // Annotations are stored as fractions of the video's displayed rect. Map them to the screen here.
+            let toScreen = CGAffineTransform(a: rect.width, b: 0, c: 0, d: rect.width, tx: rect.minX, ty: rect.minY)
             // Show annotations for the whole video, not only the frame they were drawn on.
             for annotation in engine.annotations {
                 var path = Path()
-                let shape = buildPath(&path, for: annotation.type)
+                let shape = buildPath(&path, for: annotation.type).applying(toScreen)
                 let color = Color(cgColor: annotation.color.cgColor)
                 
                 if annotation.id == engine.selectedID {
@@ -544,7 +642,7 @@ struct AnnotationOverlay: View {
                 
                 if case .angle(_, let p2, _) = annotation.type,
                    let angle = engine.angleValue(for: annotation) {
-                    context.draw(Text("\(Int(angle))°").font(.caption), at: p2)
+                    context.draw(Text("\(Int(angle))°").font(.caption), at: p2.applying(toScreen))
                 }
             }
 
@@ -552,7 +650,7 @@ struct AnnotationOverlay: View {
             if let preview = engine.inProgressType {
                 var path = Path()
                 context.stroke(
-                    buildPath(&path, for: preview),
+                    buildPath(&path, for: preview).applying(toScreen),
                     with: .color(Color(cgColor: engine.currentColor.cgColor)),
                     lineWidth: engine.lineWidth
                 )
@@ -564,15 +662,15 @@ struct AnnotationOverlay: View {
                     guard !isResizing, !isRotating, !gestureInterrupted else { return }
                     if !dragStarted {
                         dragStarted = true
-                        dragMode = startDrag(at: value.startLocation)
+                        dragMode = startDrag(at: unit(value.startLocation, in: rect))
                     } else {
                         dragTravel = max(dragTravel, hypot(
                             value.location.x - value.startLocation.x,
                             value.location.y - value.startLocation.y
                         ))
                         switch dragMode {
-                        case .moving: engine.updateMove(translation: value.translation)
-                        case .drawing: engine.continueStroke(to: value.location)
+                        case .moving: engine.updateMove(translation: unit(value.translation, in: rect))
+                        case .drawing: engine.continueStroke(to: unit(value.location, in: rect))
                         case .none: break
                         }
                     }
@@ -588,18 +686,18 @@ struct AnnotationOverlay: View {
                     let isTap = dragTravel < Self.tapThreshold
                     switch dragMode {
                     case .moving:
-                        engine.updateMove(translation: isTap ? .zero : value.translation)
+                        engine.updateMove(translation: isTap ? .zero : unit(value.translation, in: rect))
                         engine.endMove()
-                        if isTap { engine.handleTap(at: value.location) }
+                        if isTap { engine.handleTap(at: unit(value.location, in: rect)) }
                     case .drawing:
                         if isTap {
                             engine.cancelStroke()
-                            engine.handleTap(at: value.location)
+                            engine.handleTap(at: unit(value.location, in: rect))
                         } else {
                             engine.endStroke(frameTime: frameTime)
                         }
                     case .none:
-                        engine.handleTap(at: value.location)
+                        engine.handleTap(at: unit(value.location, in: rect))
                     }
                 }
         )
@@ -635,6 +733,9 @@ struct AnnotationOverlay: View {
                     engine.endRotate()
                 }
         )
+        .onAppear { engine.pointsPerUnit = Self.unitWidth(rect) }
+        .onChange(of: rect.width) { _, _ in engine.pointsPerUnit = Self.unitWidth(rect) }
+        }
     }
 
     /// Stops any move or stroke in progress so a pinch or twist can take over the selection.
@@ -651,13 +752,13 @@ struct AnnotationOverlay: View {
     /// Decides once, from where the drag started, whether it moves the selection, draws, or does nothing.
     private func startDrag(at start: CGPoint) -> DragMode {
         if let selected = engine.selectedAnnotation,
-           AnnotationGeometry.hitTest(selected.type, lineWidth: selected.lineWidth, at: start) {
+           AnnotationGeometry.hitTest(selected.type, lineWidth: selected.lineWidth, at: start, pointsPerUnit: engine.pointsPerUnit) {
             engine.beginMove()
             return .moving
         }
         if engine.currentTool == .pointer {
             // The pointer selects whatever is under the finger and moves it.
-            guard let hit = AnnotationGeometry.hit(in: engine.annotations, at: start) else { return .none }
+            guard let hit = AnnotationGeometry.hit(in: engine.annotations, at: start, pointsPerUnit: engine.pointsPerUnit) else { return .none }
             engine.select(hit)
             engine.beginMove()
             return .moving

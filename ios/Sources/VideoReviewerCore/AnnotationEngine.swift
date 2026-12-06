@@ -106,6 +106,10 @@ public final class AnnotationEngine: ObservableObject {
         annotations.first { $0.id == selectedID }
     }
 
+    /// How many points one unit of annotation coordinates is. Annotations are stored as fractions of the
+    /// video's displayed width, so the overlay sets this to that width in points. Left at 1, coordinates are points.
+    public var pointsPerUnit: CGFloat = 1
+
     public func select(_ id: UUID?) {
         selectedID = id
     }
@@ -164,7 +168,7 @@ public final class AnnotationEngine: ObservableObject {
     /// Selects the topmost shape under the point, or clears the selection on empty space.
     /// With the eraser, tapping the already-selected shape erases it.
     public func handleTap(at point: CGPoint) {
-        guard let hit = AnnotationGeometry.hit(in: annotations, at: point) else {
+        guard let hit = AnnotationGeometry.hit(in: annotations, at: point, pointsPerUnit: pointsPerUnit) else {
             clearSelection()
             return
         }
@@ -212,9 +216,10 @@ public final class AnnotationEngine: ObservableObject {
     public func updateResize(scale: CGFloat) {
         guard isResizeActive, let base = transformBase else { return }
         let size = AnnotationGeometry.characteristicSize(of: base.original)
+        let minimumSize = Self.minimumResizeSize / max(pointsPerUnit, .ulpOfOne)
         var factor = scale
         if size > 0 {
-            factor = max(factor, min(1, Self.minimumResizeSize / size))
+            factor = max(factor, min(1, minimumSize / size))
         }
         factor = min(factor, Self.maximumResizeScale)
         resizeFactor = factor
