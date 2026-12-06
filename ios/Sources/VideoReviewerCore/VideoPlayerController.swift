@@ -6,7 +6,7 @@ public final class VideoPlayerController: ObservableObject {
     @Published public var duration: CMTime = .zero
     @Published public var isPlaying = false
     // Replays default to slow motion.
-    @Published public var playbackRate: Float = 0.1
+    @Published public var playbackRate: Float = 1.0
     @Published public private(set) var trim: TrimRange?
     // Only turned off while editing markers, so the whole clip can be scrubbed.
     @Published public var enforcesTrim = true {
