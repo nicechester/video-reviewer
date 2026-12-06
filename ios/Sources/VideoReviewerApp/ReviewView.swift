@@ -16,6 +16,12 @@ struct ReviewView: View {
     @State private var exported = false
     @State private var exportError: String?
     @State private var showPhotosDenied = false
+    @State private var displayName: String?
+    @State private var isRenamingTitle = false
+    @State private var renameDraft = ""
+    @FocusState private var titleFocused: Bool
+
+    private var title: String { displayName ?? session.name }
 
     var body: some View {
         GeometryReader { geo in
@@ -64,9 +70,35 @@ struct ReviewView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: exported)
-        .navigationTitle(session.name)
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                if isRenamingTitle {
+                    TextField("Name", text: $renameDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 320)
+                        .focused($titleFocused)
+                        .submitLabel(.done)
+                        .onSubmit { commitTitleRename() }
+                        .onChange(of: titleFocused) { _, focused in
+                            if !focused && isRenamingTitle { commitTitleRename() }
+                        }
+                } else {
+                    Text(title)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture {
+                            renameDraft = title
+                            isRenamingTitle = true
+                            titleFocused = true
+                        }
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityHint("Press and hold to rename")
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     showDeleteConfirm = true
@@ -115,7 +147,7 @@ struct ReviewView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(isPresented: $showCompare) {
+        .fullScreenCover(isPresented: $showCompare) {
             CompareView(initialLeft: compareSession)
         }
         .onChange(of: annotations.trim) { _, newTrim in
@@ -167,6 +199,16 @@ struct ReviewView: View {
 
     private var videoExists: Bool {
         FileManager.default.fileExists(atPath: VideoStorageManager.shared.videoURL(for: session).path)
+    }
+
+    /// Saves the in-place title edit. Blank names are ignored and the old title is kept.
+    private func commitTitleRename() {
+        guard isRenamingTitle else { return }
+        isRenamingTitle = false
+        titleFocused = false
+        guard let clean = VideoStorageManager.SessionName.validated(renameDraft) else { return }
+        try? VideoStorageManager.shared.updateName(sessionID: session.id, name: clean)
+        displayName = clean
     }
 
     private var compareSession: VideoSession {
