@@ -1,4 +1,6 @@
 import AVFoundation
+import CoreMotion
+import UIKit
 
 public enum FrameRate: Int, CaseIterable {
     case fps30 = 30, fps60 = 60, fps120 = 120, fps240 = 240
@@ -109,6 +111,7 @@ public final class CameraManager: NSObject {
         session.addOutput(output)
         videoOutput = output
         applyConnectionSettings()
+        startTrackingOrientation()
 
         let dataOutput = AVCaptureVideoDataOutput()
         dataOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
@@ -337,8 +340,66 @@ public final class CameraManager: NSObject {
 
     public func startRecording(to url: URL) {
         guard let output = videoOutput, !isRecording else { return }
+        applyRotation()
         output.startRecording(to: url, recordingDelegate: self)
         isRecording = true
+    }
+
+    /// The last usable device orientation. Flat or unknown readings keep this value.
+    private var deviceOrientation: UIDeviceOrientation = .portrait
+    private let motionManager = CMMotionManager()
+
+    /// Starts following the phone's rotation from the accelerometer, as the reference project does.
+    /// UIDevice.orientation was reported as portrait while the phone was held sideways, so it is not used.
+    private func startTrackingOrientation() {
+        guard motionManager.isAccelerometerAvailable, !motionManager.isAccelerometerActive else {
+            applyRotation()
+            return
+        }
+        motionManager.accelerometerUpdateInterval = 0.1
+        motionManager.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+            guard let acceleration = data?.acceleration else { return }
+            self?.deviceOrientationChanged(x: acceleration.x, y: acceleration.y)
+        }
+    }
+
+    private func deviceOrientationChanged(x: Double, y: Double) {
+        if abs(x) > abs(y) {
+            deviceOrientation = x > 0 ? .landscapeRight : .landscapeLeft
+        } else {
+            deviceOrientation = y > 0 ? .portraitUpsideDown : .portrait
+        }
+        applyRotation()
+    }
+
+    /// Rotates the recording to match how the phone is held. Angles are measured from the camera's native
+    /// orientation, where landscape left is 0 (the same mapping the reference project uses for capture).
+    private func applyRotation() {
+        let angle: CGFloat
+        switch deviceOrientation {
+        case .landscapeLeft: angle = 0
+        case .landscapeRight: angle = 180
+        case .portraitUpsideDown: angle = 270
+        default: angle = 90
+        }
+        guard let connection = videoOutput?.connection(with: .video), connection.isVideoRotationAngleSupported(angle) else { return }
+        connection.videoRotationAngle = angle
+    }
+
+    /// Rotates the live preview to match the screen, which follows the interface orientation rather than the
+    /// phone's. Call this when the preview lays out. The reference project does the same.
+    public func updatePreviewRotation() {
+        let interface = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first?.interfaceOrientation ?? .portrait
+        let angle: CGFloat
+        switch interface {
+        case .landscapeRight: angle = 0
+        case .landscapeLeft: angle = 180
+        case .portraitUpsideDown: angle = 270
+        default: angle = 90
+        }
+        guard let connection = previewLayer.connection, connection.isVideoRotationAngleSupported(angle) else { return }
+        connection.videoRotationAngle = angle
     }
 
     public func stopRecording() {

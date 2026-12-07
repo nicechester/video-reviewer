@@ -386,6 +386,7 @@ struct CameraPreviewView: UIViewRepresentable {
         let view = PreviewContainerView()
         view.previewLayer = cameraManager.previewLayer
         view.onTap = { cameraManager.focus(at: $0) }
+        view.onLayout = { cameraManager.updatePreviewRotation() }
         view.currentZoom = { cameraManager.zoomFactor }
         view.onPinch = { cameraManager.setZoom($0) }
         return view
@@ -404,6 +405,8 @@ class PreviewContainerView: UIView {
         }
     }
     var onTap: ((CGPoint) -> Bool)?
+    /// Called when the view lays out, which is when the screen may have rotated.
+    var onLayout: (() -> Void)?
     var onPinch: ((CGFloat) -> Void)?
     var currentZoom: (() -> CGFloat)?
     private var zoomBase: CGFloat = 1
@@ -422,6 +425,7 @@ class PreviewContainerView: UIView {
         previewLayer?.frame = bounds
         // Sublayers don't inherit the screen scale; without this the preview is rendered at 1x and looks soft on Retina displays.
         previewLayer?.contentsScale = traitCollection.displayScale
+        onLayout?()
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {

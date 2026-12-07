@@ -384,7 +384,8 @@ struct ReviewView: View {
 
     /// Remembers where playback stopped so the video resumes there next time. Annotations are never saved.
     private func savePlaybackPosition() {
-        var updated = VideoStorageManager.shared.loadSession(id: session.id) ?? session
+        // A deleted clip must not be written back, or it reappears in the library.
+        guard var updated = VideoStorageManager.shared.loadSession(id: session.id) else { return }
         updated.lastPlaybackTime = player.currentTime.seconds
         updated.lastPlaybackRate = player.playbackRate
         try? VideoStorageManager.shared.saveSession(updated)
