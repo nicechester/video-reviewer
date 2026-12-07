@@ -3,14 +3,15 @@ import CoreGraphics
 
 /// Pure geometry for annotations: hit testing, centroids, and move, resize and rotate transforms.
 public enum AnnotationGeometry {
-    /// Touch slop around a shape in points. Thicker lines get a larger target.
-    public static func tolerance(lineWidth: CGFloat) -> CGFloat {
-        max(12, lineWidth / 2 + 8)
+    /// Touch slop around a shape, in the same units as the shape's coordinates. The slop is 12 pt or more,
+    /// and thicker lines get a larger target. `pointsPerUnit` is how many points one unit is (1 means points).
+    public static func tolerance(lineWidth: CGFloat, pointsPerUnit: CGFloat = 1) -> CGFloat {
+        max(12, lineWidth / 2 + 8) / max(pointsPerUnit, .ulpOfOne)
     }
 
     /// Whether a point lands on a shape. Circles and rectangles are hit only on their outline.
-    public static func hitTest(_ type: AnnotationType, lineWidth: CGFloat, at point: CGPoint) -> Bool {
-        let tol = tolerance(lineWidth: lineWidth)
+    public static func hitTest(_ type: AnnotationType, lineWidth: CGFloat, at point: CGPoint, pointsPerUnit: CGFloat = 1) -> Bool {
+        let tol = tolerance(lineWidth: lineWidth, pointsPerUnit: pointsPerUnit)
         switch type {
         case .line(let start, let end):
             return distance(from: point, toSegment: start, end) <= tol
@@ -36,8 +37,8 @@ public enum AnnotationGeometry {
     }
 
     /// Returns the id of the topmost annotation under the point, or nil.
-    public static func hit(in annotations: [Annotation], at point: CGPoint) -> UUID? {
-        annotations.reversed().first { hitTest($0.type, lineWidth: $0.lineWidth, at: point) }?.id
+    public static func hit(in annotations: [Annotation], at point: CGPoint, pointsPerUnit: CGFloat = 1) -> UUID? {
+        annotations.reversed().first { hitTest($0.type, lineWidth: $0.lineWidth, at: point, pointsPerUnit: pointsPerUnit) }?.id
     }
 
     /// Shortest distance from a point to a segment. A zero-length segment is treated as a point.
