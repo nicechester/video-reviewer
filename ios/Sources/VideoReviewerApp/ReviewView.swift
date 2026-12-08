@@ -99,19 +99,12 @@ struct ReviewView: View {
                 }
             }
         }
-        .overlay(alignment: .top) {
-            if exported {
-                Label("Saved to Photos", systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.75), in: Capsule())
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
+        .overlay {
+            if isExporting || exported {
+                savePopup
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: isExporting)
         .animation(.easeInOut(duration: 0.25), value: exported)
         .animation(.easeInOut(duration: 0.25), value: isFullScreen)
         .statusBarHidden(isFullScreen)
@@ -247,13 +240,37 @@ struct ReviewView: View {
                 }
                 exported = true
                 Task {
-                    try? await Task.sleep(for: .seconds(2.5))
+                    try? await Task.sleep(for: .seconds(1.5))
                     exported = false
                 }
             } catch {
                 exportError = error.localizedDescription
             }
         }
+    }
+
+    /// Shown in the middle of the screen while the clip is being saved, then a checkmark once it is in Photos.
+    private var savePopup: some View {
+        VStack(spacing: 12) {
+            if isExporting {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                Text("Saving to Photos…")
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.green)
+                Text("Saved to Photos")
+            }
+        }
+        .font(.headline)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 22)
+        .background(Color.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 18))
+        .transition(.scale.combined(with: .opacity))
+        .allowsHitTesting(false)
     }
 
     /// Collapses the action group and hides the tool strip. Annotation mode itself stays on.
