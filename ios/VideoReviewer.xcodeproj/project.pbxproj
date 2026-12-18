@@ -26,6 +26,7 @@
 		A1000033 /* VoiceCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000033 /* VoiceCommand.swift */; };
 		A1000034 /* VoiceCommandListener.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000034 /* VoiceCommandListener.swift */; };
 		A1000035 /* ZoomMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000035 /* ZoomMath.swift */; };
+		A1000099 /* HandGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000099 /* HandGesture.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -49,6 +50,7 @@
 		A2000033 /* VoiceCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCommand.swift; sourceTree = "<group>"; };
 		A2000034 /* VoiceCommandListener.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCommandListener.swift; sourceTree = "<group>"; };
 		A2000035 /* ZoomMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoomMath.swift; sourceTree = "<group>"; };
+		A2000099 /* HandGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandGesture.swift; sourceTree = "<group>"; };
 		A3000001 /* VideoReviewer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VideoReviewer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -124,6 +126,7 @@
 				A2000031 /* VideoExporter.swift */,
 				A2000032 /* AnnotationGeometry.swift */,
 				A2000033 /* VoiceCommand.swift */,
+				A2000099 /* HandGesture.swift */,
 				A2000034 /* VoiceCommandListener.swift */,
 				A2000035 /* ZoomMath.swift */,
 			);
@@ -215,6 +218,7 @@
 				A1000031 /* VideoExporter.swift in Sources */,
 				A1000032 /* AnnotationGeometry.swift in Sources */,
 				A1000033 /* VoiceCommand.swift in Sources */,
+				A1000099 /* HandGesture.swift in Sources */,
 				A1000034 /* VoiceCommandListener.swift in Sources */,
 				A1000035 /* ZoomMath.swift in Sources */,
 			);
@@ -348,7 +352,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				DEVELOPMENT_TEAM = K92B539W6W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Resources/Info.plist;
@@ -385,7 +389,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 20;
+				CURRENT_PROJECT_VERSION = 21;
 				DEVELOPMENT_TEAM = K92B539W6W;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Resources/Info.plist;

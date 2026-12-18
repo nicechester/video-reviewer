@@ -9,6 +9,8 @@ struct ReviewView: View {
     var onReady: (() -> Void)? = nil
     /// Set when opened from the record flow. Called when the clip ends, to return to the camera.
     var onFinished: (() -> Void)? = nil
+    /// Set when a camera recording was just made by voice or gesture. Autoplays the clip and returns to the camera when it ends.
+    var automatic: Bool = false
     /// The playback speed for the autoplay, from the spoken replay command. Nil keeps the current speed.
     var initialRate: Float? = nil
     @StateObject private var player = VideoPlayerController()
@@ -42,13 +44,14 @@ struct ReviewView: View {
     /// The voice flow autoplays on appear. Listening waits until that autoplay has started.
     @State private var awaitingAutoplay: Bool
 
-    init(session: VideoSession, onReady: (() -> Void)? = nil, onFinished: (() -> Void)? = nil, initialRate: Float? = nil) {
+    init(session: VideoSession, onReady: (() -> Void)? = nil, onFinished: (() -> Void)? = nil, automatic: Bool = false, initialRate: Float? = nil) {
         self.session = session
         self.onReady = onReady
         self.onFinished = onFinished
+        self.automatic = automatic
         self.initialRate = initialRate
         _voiceOn = State(initialValue: onReady != nil)
-        _awaitingAutoplay = State(initialValue: onReady != nil)
+        _awaitingAutoplay = State(initialValue: automatic)
     }
 
     /// True when opened from the record flow. Only this flow autoplays and handles "ready".
@@ -261,7 +264,7 @@ struct ReviewView: View {
             }
             do {
                 try await player.load(url: url, trim: fresh.trim)
-                if isVoiceFlow {
+                if automatic {
                     if let initialRate { player.setRate(initialRate) }
                     player.play()
                 } else if let t = fresh.lastPlaybackTime {
@@ -336,10 +339,11 @@ struct ReviewView: View {
         }
     }
 
-    /// Runs when the clip reaches its end. In the voice flow the screen hands control back to the camera,
+    /// Runs when the clip reaches its end. After an automatic recording the screen hands control back to the camera,
     /// unless a modal action is in progress, in which case the clip simply stops and listening resumes.
+    /// In the voice flow this also needs the voice toggle on; the gesture flow has no toggle.
     private func handlePlaybackEnded() {
-        guard isVoiceFlow, onFinished != nil, isVisible, voiceOn else { return }
+        guard automatic, onFinished != nil, isVisible, !isVoiceFlow || voiceOn else { return }
         guard !trimEditing, !isExporting, !showCompare, !showDeleteConfirm, !isRenamingTitle else { return }
         returningToCamera = true
         pendingReplay?.cancel()
