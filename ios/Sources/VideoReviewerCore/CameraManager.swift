@@ -22,11 +22,15 @@ public protocol CameraManagerDelegate: AnyObject {
     func cameraManager(_ manager: CameraManager, didFailWithError error: Error)
     func cameraManagerDidDetectMotionStart(_ manager: CameraManager)
     func cameraManagerDidDetectMotionEnd(_ manager: CameraManager)
+    func cameraManager(_ manager: CameraManager, didDetectGesture gesture: HandGesture)
+    func cameraManager(_ manager: CameraManager, didObserveHand observation: HandObservation)
 }
 
 extension CameraManagerDelegate {
     public func cameraManagerDidDetectMotionStart(_ manager: CameraManager) {}
     public func cameraManagerDidDetectMotionEnd(_ manager: CameraManager) {}
+    public func cameraManager(_ manager: CameraManager, didDetectGesture gesture: HandGesture) {}
+    public func cameraManager(_ manager: CameraManager, didObserveHand observation: HandObservation) {}
 }
 
 public final class CameraManager: NSObject {
@@ -72,6 +76,9 @@ public final class CameraManager: NSObject {
     private var lastAnalysisTime: TimeInterval?
     private var motionEnabled = false
     private var motionSensitivity: MotionSensitivity = .medium
+
+    private var gestureEnabled = false
+    private var gestureTracker = GestureHoldTracker()
 
     public lazy var previewLayer: AVCaptureVideoPreviewLayer = {
         let layer = AVCaptureVideoPreviewLayer(session: session)
@@ -163,6 +170,7 @@ public final class CameraManager: NSObject {
         currentDevice = newDevice
         currentPosition = target
         applyConnectionSettings()
+        updatePreviewRotation()
         resetZoom()
         resetFocusToContinuous()
 
@@ -174,16 +182,22 @@ public final class CameraManager: NSObject {
                 self.motionTrigger = MotionTrigger(config: .default, threshold: threshold)
             }
         }
+        if gestureEnabled {
+            motionQueue.async {
+                self.gestureTracker.reset()
+                self.lastAnalysisTime = nil
+            }
+        }
         return applied
     }
 
     public func setMotionDetection(enabled: Bool, sensitivity: MotionSensitivity) {
         guard enabled else {
             motionEnabled = false
-            videoDataOutput?.setSampleBufferDelegate(nil, queue: nil)
+            updateSampleBufferDelegate()
             return
         }
-        guard motionDetectionSupported, let dataOutput = videoDataOutput else { return }
+        guard motionDetectionSupported, videoDataOutput != nil else { return }
 
         motionEnabled = true
         motionSensitivity = sensitivity
@@ -192,7 +206,44 @@ public final class CameraManager: NSObject {
             self.motionTrigger = MotionTrigger(config: .default, threshold: sensitivity.threshold)
             self.lastAnalysisTime = nil
         }
-        dataOutput.setSampleBufferDelegate(self, queue: motionQueue)
+        updateSampleBufferDelegate()
+    }
+
+    /// Looks for an open palm (starts recording) and a fist (stops recording) in the camera frames.
+    public func setGestureDetection(enabled: Bool) {
+        guard enabled else {
+            gestureEnabled = false
+            updateSampleBufferDelegate()
+            return
+        }
+        guard motionDetectionSupported, videoDataOutput != nil else { return }
+
+        gestureEnabled = true
+        motionQueue.async {
+            self.gestureTracker.reset()
+            self.lastAnalysisTime = nil
+        }
+        updateSampleBufferDelegate()
+    }
+
+    /// Both motion and gesture analysis read the same data output, so it stays attached while either is on.
+    private func updateSampleBufferDelegate() {
+        guard let dataOutput = videoDataOutput else { return }
+        if motionEnabled || gestureEnabled {
+            dataOutput.setSampleBufferDelegate(self, queue: motionQueue)
+        } else {
+            dataOutput.setSampleBufferDelegate(nil, queue: nil)
+        }
+    }
+
+    /// Vision needs the frame turned upright. The sensor frames are landscape, so portrait needs a quarter turn.
+    private var visionOrientation: CGImagePropertyOrientation {
+        switch deviceOrientation {
+        case .landscapeLeft: return .up
+        case .landscapeRight: return .down
+        case .portraitUpsideDown: return .left
+        default: return .right
+        }
     }
 
     private func device(at position: AVCaptureDevice.Position) -> AVCaptureDevice? {
@@ -397,12 +448,16 @@ public final class CameraManager: NSObject {
     public func updatePreviewRotation() {
         let interface = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }.first?.interfaceOrientation ?? .portrait
-        let angle: CGFloat
+        var angle: CGFloat
         switch interface {
-        case .landscapeRight: angle = 0
-        case .landscapeLeft: angle = 180
+        case .landscapeLeft: angle = 0
+        case .landscapeRight: angle = 180
         case .portraitUpsideDown: angle = 270
         default: angle = 90
+        }
+        // In landscape the rear camera's preview is a half turn from the front camera's, so it takes the other angle.
+        if currentPosition == .back, interface == .landscapeLeft || interface == .landscapeRight {
+            angle = (angle + 180).truncatingRemainder(dividingBy: 360)
         }
         guard let connection = previewLayer.connection, connection.isVideoRotationAngleSupported(angle) else { return }
         connection.videoRotationAngle = angle
@@ -440,6 +495,14 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         lastAnalysisTime = time
 
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if gestureEnabled {
+            analyzeGesture(in: pixelBuffer, at: time)
+        } else if motionEnabled {
+            analyzeMotion(in: pixelBuffer, at: time)
+        }
+    }
+
+    private func analyzeMotion(in pixelBuffer: CVPixelBuffer, at time: TimeInterval) {
         let step = max(1, min(CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer)) / 120)
         guard let luma = sampleLuma(from: pixelBuffer, step: step) else { return }
 
@@ -451,6 +514,22 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
             delegate?.cameraManagerDidDetectMotionStart(self)
         case .stopRecording:
             delegate?.cameraManagerDidDetectMotionEnd(self)
+        }
+    }
+
+    private func analyzeGesture(in pixelBuffer: CVPixelBuffer, at time: TimeInterval) {
+        let reading = HandPoseDetector.read(pixelBuffer, orientation: visionOrientation)
+        let gesture = reading.flatMap { HandGestureClassifier.classify($0.landmarks) }
+        let observation = HandObservation(
+            gesture: gesture,
+            relativeSize: reading.map { $0.landmarks.size / $0.frameSize.height },
+            fingerRatios: reading.map { HandGestureClassifier.fingerRatios($0.landmarks) },
+            thumbRatio: reading.flatMap { HandGestureClassifier.thumbRatio($0.landmarks) }
+        )
+        delegate?.cameraManager(self, didObserveHand: observation)
+
+        if let fired = gestureTracker.process(gesture, at: time) {
+            delegate?.cameraManager(self, didDetectGesture: fired)
         }
     }
 }

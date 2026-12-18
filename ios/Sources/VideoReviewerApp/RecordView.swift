@@ -4,12 +4,13 @@ import Combine
 import UIKit
 
 enum TriggerMode: String, CaseIterable {
-    case manual, motion, voice
+    case manual, motion, gesture, voice
 
     var label: String {
         switch self {
         case .manual: return "Manual"
         case .motion: return "Motion"
+        case .gesture: return "Gesture"
         case .voice: return "Voice"
         }
     }
@@ -43,7 +44,7 @@ struct RecordView: View {
                             ForEach(TriggerMode.allCases, id: \.self) { mode in
                                 Text(mode.label)
                                     .tag(mode)
-                                    .disabled(mode == .motion && !viewModel.motionSupported)
+                                    .disabled((mode == .motion || mode == .gesture) && !viewModel.motionSupported)
                             }
                         }
                         .pickerStyle(.menu)
@@ -101,6 +102,15 @@ struct RecordView: View {
                             .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                     }
 
+                    if viewModel.triggerMode == .gesture {
+                        Text(viewModel.handStatusText)
+                            .font(.system(.subheadline, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                            .accessibilityIdentifier("handStatus")
+                    }
+
                     if let voiceStatus = viewModel.voiceStatusText {
                         Text(voiceStatus)
                             .font(.subheadline)
@@ -130,10 +140,12 @@ struct RecordView: View {
             .onDisappear { viewModel.stop() }
             // After a recording is saved, open its replay automatically.
             .navigationDestination(item: $viewModel.finishedSession) { session in
+                let automatic = viewModel.triggerMode == .voice || viewModel.triggerMode == .gesture
                 ReviewView(
                     session: session,
                     onReady: viewModel.triggerMode == .voice ? { viewModel.resumeFromReview() } : nil,
-                    onFinished: viewModel.triggerMode == .voice ? { viewModel.returnFromReview() } : nil,
+                    onFinished: automatic ? { viewModel.returnFromReview() } : nil,
+                    automatic: automatic,
                     initialRate: viewModel.replayRate
                 )
             }
@@ -169,6 +181,23 @@ final class RecordViewModel: ObservableObject {
     }
     @Published var motionSupported = true
     @Published var voiceState: VoiceCommandListener.State = .idle
+    @Published var handObservation: HandObservation?
+
+    /// Debug readout for gesture mode: what the hand looks like and how big it is in the frame.
+    var handStatusText: String {
+        guard let observation = handObservation, let size = observation.relativeSize else { return "No hand" }
+        let percent = Int((size * 100).rounded())
+        let ratios = (observation.fingerRatios ?? []).map { String(format: "%.2f", Double($0)) }.joined(separator: " ")
+        let label: String
+        switch observation.gesture {
+        case .openPalm?: label = "Open palm"
+        case .fist?: label = "Fist"
+        case .thumbsUp?: label = "Thumbs up"
+        case nil: label = "Hand"
+        }
+        let thumb = observation.thumbRatio.map { String(format: "%.2f", Double($0)) } ?? "-"
+        return "\(label) · size \(percent)%\nindex middle ring little: \(ratios) thumb: \(thumb)"
+    }
 
     let cameraManager = CameraManager()
     private let voiceListener = VoiceCommandListener()
@@ -296,6 +325,13 @@ final class RecordViewModel: ObservableObject {
         lastClip = latest
     }
 
+    /// Thumbs up opens the last saved clip at the default speed. The review screen autoplays it and returns to the camera.
+    private func replayLastClip() {
+        guard let clip = lastClip else { return }
+        replayRate = nil
+        finishedSession = clip
+    }
+
     /// Waits for the speed words after "replay", then opens the last clip. The wait mirrors ReviewView.scheduleReplay.
     private func scheduleCameraReplay() {
         pendingCameraReplay?.cancel()
@@ -385,17 +421,15 @@ final class RecordViewModel: ObservableObject {
     }
 
     private func applyTriggerMode() {
+        cameraManager.setMotionDetection(enabled: triggerMode == .motion, sensitivity: motionSensitivity)
+        cameraManager.setGestureDetection(enabled: triggerMode == .gesture)
         switch triggerMode {
-        case .manual:
-            cameraManager.setMotionDetection(enabled: false, sensitivity: motionSensitivity)
+        case .manual, .motion, .gesture:
             voiceListener.stop()
-        case .motion:
-            voiceListener.stop()
-            cameraManager.setMotionDetection(enabled: true, sensitivity: motionSensitivity)
         case .voice:
-            cameraManager.setMotionDetection(enabled: false, sensitivity: motionSensitivity)
             startVoiceListening()
         }
+        handObservation = nil
         UIApplication.shared.isIdleTimerDisabled = triggerMode != .manual
     }
 
@@ -462,6 +496,27 @@ extension RecordViewModel: CameraManagerDelegate {
     nonisolated func cameraManagerDidDetectMotionEnd(_ manager: CameraManager) {
         Task { @MainActor in
             if isRecording && autoStarted { endRecording() }
+        }
+    }
+
+    nonisolated func cameraManager(_ manager: CameraManager, didDetectGesture gesture: HandGesture) {
+        Task { @MainActor in
+            guard triggerMode == .gesture, isViewVisible, finishedSession == nil else { return }
+            switch gesture {
+            case .openPalm:
+                if !isRecording { beginRecording(fromMotion: false) }
+            case .fist:
+                if isRecording { endRecording() }
+            case .thumbsUp:
+                if !isRecording { replayLastClip() }
+            }
+        }
+    }
+
+    nonisolated func cameraManager(_ manager: CameraManager, didObserveHand observation: HandObservation) {
+        Task { @MainActor in
+            guard triggerMode == .gesture else { return }
+            handObservation = observation
         }
     }
 }
