@@ -192,9 +192,11 @@ final class RecordViewModel: ObservableObject {
         switch observation.gesture {
         case .openPalm?: label = "Open palm"
         case .fist?: label = "Fist"
+        case .thumbsUp?: label = "Thumbs up"
         case nil: label = "Hand"
         }
-        return "\(label) · size \(percent)%\nindex middle ring little: \(ratios)"
+        let thumb = observation.thumbRatio.map { String(format: "%.2f", Double($0)) } ?? "-"
+        return "\(label) · size \(percent)%\nindex middle ring little: \(ratios) thumb: \(thumb)"
     }
 
     let cameraManager = CameraManager()
@@ -321,6 +323,13 @@ final class RecordViewModel: ObservableObject {
             return
         }
         lastClip = latest
+    }
+
+    /// Thumbs up opens the last saved clip at the default speed. The review screen autoplays it and returns to the camera.
+    private func replayLastClip() {
+        guard let clip = lastClip else { return }
+        replayRate = nil
+        finishedSession = clip
     }
 
     /// Waits for the speed words after "replay", then opens the last clip. The wait mirrors ReviewView.scheduleReplay.
@@ -498,6 +507,8 @@ extension RecordViewModel: CameraManagerDelegate {
                 if !isRecording { beginRecording(fromMotion: false) }
             case .fist:
                 if isRecording { endRecording() }
+            case .thumbsUp:
+                if !isRecording { replayLastClip() }
             }
         }
     }

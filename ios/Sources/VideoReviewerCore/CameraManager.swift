@@ -523,7 +523,8 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         let observation = HandObservation(
             gesture: gesture,
             relativeSize: reading.map { $0.landmarks.size / $0.frameSize.height },
-            fingerRatios: reading.map { HandGestureClassifier.fingerRatios($0.landmarks) }
+            fingerRatios: reading.map { HandGestureClassifier.fingerRatios($0.landmarks) },
+            thumbRatio: reading.flatMap { HandGestureClassifier.thumbRatio($0.landmarks) }
         )
         delegate?.cameraManager(self, didObserveHand: observation)
 

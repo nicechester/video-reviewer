@@ -31,6 +31,31 @@ final class HandGestureClassifierTests: XCTestCase {
         XCTAssertNil(HandGestureClassifier.classify(hand(tipRatios: [1.5, 1.5, 1.5, 1.5])))
     }
 
+    /// A fist with the thumb's knuckle one unit up and its tip `thumbRatio` times as far from the wrist as the knuckle.
+    private func fist(thumbRatio: CGFloat) -> HandLandmarks {
+        let base = hand(tipRatios: [1.0, 1.1, 1.2, 1.0])
+        let thumb = HandLandmarks.Finger(knuckle: CGPoint(x: 0, y: 1), tip: CGPoint(x: 0, y: thumbRatio))
+        return HandLandmarks(wrist: base.wrist, fingers: base.fingers, thumb: thumb)
+    }
+
+    func testCurledFingersWithExtendedThumbIsThumbsUp() {
+        XCTAssertEqual(HandGestureClassifier.classify(fist(thumbRatio: 2.0)), .thumbsUp)
+    }
+
+    func testCurledFingersWithCurledThumbIsFist() {
+        XCTAssertEqual(HandGestureClassifier.classify(fist(thumbRatio: 1.0)), .fist)
+    }
+
+    func testOpenPalmWithExtendedThumbIsStillOpenPalm() {
+        var open = hand(tipRatios: [2.4, 2.5, 2.3, 2.2])
+        open = HandLandmarks(
+            wrist: open.wrist,
+            fingers: open.fingers,
+            thumb: HandLandmarks.Finger(knuckle: CGPoint(x: 0, y: 1), tip: CGPoint(x: 0, y: 2.4))
+        )
+        XCTAssertEqual(HandGestureClassifier.classify(open), .openPalm)
+    }
+
     func testHandSizeIsWristToMiddleKnuckle() {
         let landmarks = hand(tipRatios: [2, 2, 2, 2])
         XCTAssertEqual(landmarks.size, 1, accuracy: 0.0001)
