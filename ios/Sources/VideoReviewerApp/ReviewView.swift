@@ -5,7 +5,17 @@ import UIKit
 
 struct ReviewView: View {
     let session: VideoSession
+    /// Set when opened from the record flow. Enables autoplay, voice on by default, and saying "ready" to return to recording.
+    var onReady: (() -> Void)? = nil
+    /// Set when opened from the record flow. Called when the clip ends, to return to the camera.
+    var onFinished: (() -> Void)? = nil
+    /// The playback speed for the autoplay, from the spoken replay command. Nil keeps the current speed.
+    var initialRate: Float? = nil
     @StateObject private var player = VideoPlayerController()
+    @State private var voiceListener: VoiceCommandListener?
+    @State private var voiceState: VoiceCommandListener.State = .idle
+    @State private var voiceOn: Bool
+    @State private var isVisible = false
     @StateObject private var annotations = AnnotationEngine()
     @State private var showAnnotationTools = true
     @State private var showToolStrip = false
@@ -24,6 +34,25 @@ struct ReviewView: View {
     @State private var isRenamingTitle = false
     @State private var renameDraft = ""
     @FocusState private var titleFocused: Bool
+    @State private var pendingReplay: DispatchWorkItem?
+    @State private var replayRequestedAt: Date?
+    @State private var replayTail: [String] = []
+    /// Set once the clip has ended in the voice flow, so voice listening stays off while control returns to the camera.
+    @State private var returningToCamera = false
+    /// The voice flow autoplays on appear. Listening waits until that autoplay has started.
+    @State private var awaitingAutoplay: Bool
+
+    init(session: VideoSession, onReady: (() -> Void)? = nil, onFinished: (() -> Void)? = nil, initialRate: Float? = nil) {
+        self.session = session
+        self.onReady = onReady
+        self.onFinished = onFinished
+        self.initialRate = initialRate
+        _voiceOn = State(initialValue: onReady != nil)
+        _awaitingAutoplay = State(initialValue: onReady != nil)
+    }
+
+    /// True when opened from the record flow. Only this flow autoplays and handles "ready".
+    private var isVoiceFlow: Bool { onReady != nil }
 
     private var title: String { displayName ?? session.name }
 
@@ -68,6 +97,7 @@ struct ReviewView: View {
                     if isFullScreen { fullScreenControls }
                 }
                 .overlay(alignment: .topTrailing) { topOverlay }
+                .overlay(alignment: .topLeading) { voiceIndicator.padding(12) }
                 .overlay(alignment: .bottomTrailing) { bottomOverlay }
                 .ignoresSafeArea(edges: isFullScreen ? .all : [])
                 .frame(maxWidth: .infinity)
@@ -112,6 +142,14 @@ struct ReviewView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { toggleVoice() } label: {
+                    speakingHeadIcon
+                        .frame(width: 30, height: 30)
+                        .foregroundStyle(voiceOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                }
+                .accessibilityLabel(voiceOn ? "Turn off voice commands" : "Turn on voice commands")
+            }
             ToolbarItem(placement: .principal) {
                 if isRenamingTitle {
                     TextField("Name", text: $renameDraft)
@@ -158,9 +196,41 @@ struct ReviewView: View {
         .onChange(of: showToolStrip) { _, isShowing in
             if !isShowing { annotations.clearSelection() }
         }
+        .onChange(of: player.isPlaying) { _, playing in
+            if playing {
+                voiceListener?.stop()
+            } else {
+                startVoiceListening()
+            }
+        }
+        .onChange(of: isExporting) { _, exporting in
+            if exporting {
+                voiceListener?.stop()
+            } else {
+                startVoiceListening()
+            }
+        }
         .onDisappear {
             if trimEditing { player.enforcesTrim = true }
             savePlaybackPosition()
+            isVisible = false
+            voiceListener?.stop()
+            pendingReplay?.cancel()
+            pendingReplay = nil
+            player.onPlaybackEnded = nil
+        }
+        .onAppear {
+            isVisible = true
+            player.onPlaybackEnded = { handlePlaybackEnded() }
+            if voiceListener == nil { voiceListener = makeVoiceListener() }
+            startVoiceListening()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            voiceListener?.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            guard voiceAllowed else { return }
+            startVoiceListening()
         }
         .alert("Couldn't save video", isPresented: Binding(
             get: { exportError != nil },
@@ -185,14 +255,113 @@ struct ReviewView: View {
             let fresh = VideoStorageManager.shared.loadSession(id: session.id) ?? session
             annotations.load(annotations: fresh.annotations, trim: fresh.trim)
             let url = VideoStorageManager.shared.videoURL(for: session)
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                finishAutoplay()
+                return
+            }
             do {
                 try await player.load(url: url, trim: fresh.trim)
-                if let t = fresh.lastPlaybackTime {
+                if isVoiceFlow {
+                    if let initialRate { player.setRate(initialRate) }
+                    player.play()
+                } else if let t = fresh.lastPlaybackTime {
                     player.seek(to: CMTime(seconds: t, preferredTimescale: 600), precise: true)
                 }
             } catch {}
+            finishAutoplay()
         }
+    }
+
+    /// Ends the wait for autoplay and lets voice listening start once the clip is not playing.
+    private func finishAutoplay() {
+        awaitingAutoplay = false
+        startVoiceListening()
+    }
+
+    private func makeVoiceListener() -> VoiceCommandListener {
+        let listener = VoiceCommandListener()
+        listener.onCommand = { command in handleVoiceCommand(command) }
+        listener.onWordsAfterCommand = { words in
+            replayTail = words
+            if pendingReplay != nil { scheduleReplay() }
+        }
+        listener.onStateChange = { state in voiceState = state }
+        return listener
+    }
+
+    /// Listening runs only with the toggle on, while the screen is visible, and while the clip is neither
+    /// playing nor being saved. Applies to both the record flow and the Library.
+    private var voiceAllowed: Bool {
+        voiceOn && isVisible && !player.isPlaying && !isExporting && !returningToCamera && !awaitingAutoplay
+    }
+
+    private func toggleVoice() {
+        voiceOn.toggle()
+        if voiceOn {
+            startVoiceListening()
+        } else {
+            voiceListener?.stop()
+        }
+    }
+
+    private func startVoiceListening() {
+        guard voiceOn else { return }
+        voiceListener?.requestAuthorization { granted in
+            guard granted else {
+                voiceOn = false
+                return
+            }
+            guard voiceAllowed, let listener = voiceListener else { return }
+            listener.start(context: { .review })
+        }
+    }
+
+    private func handleVoiceCommand(_ command: VoiceCommand) {
+        switch command {
+        case .replay:
+            guard !trimEditing, !isExporting else { return }
+            // The speed words follow "replay" in the same utterance, so the clip waits for them.
+            replayRequestedAt = Date()
+            scheduleReplay()
+        case .start:
+            guard isVoiceFlow, !isExporting, !showCompare else { return }
+            pendingReplay?.cancel()
+            pendingReplay = nil
+            voiceOn = false
+            player.pause()
+            voiceListener?.stop()
+            onReady?()
+        case .stop:
+            return
+        }
+    }
+
+    /// Runs when the clip reaches its end. In the voice flow the screen hands control back to the camera,
+    /// unless a modal action is in progress, in which case the clip simply stops and listening resumes.
+    private func handlePlaybackEnded() {
+        guard isVoiceFlow, onFinished != nil, isVisible, voiceOn else { return }
+        guard !trimEditing, !isExporting, !showCompare, !showDeleteConfirm, !isRenamingTitle else { return }
+        returningToCamera = true
+        pendingReplay?.cancel()
+        pendingReplay = nil
+        voiceListener?.stop()
+        onFinished?()
+    }
+
+    private func scheduleReplay() {
+        pendingReplay?.cancel()
+        let waited = Date().timeIntervalSince(replayRequestedAt ?? Date())
+        let delay = min(ReplaySpeedParser.quietPeriod, max(0, ReplaySpeedParser.maxWait - waited))
+        let work = DispatchWorkItem {
+            pendingReplay = nil
+            guard !trimEditing, !isExporting else { return }
+            let parsed = ReplaySpeedParser.rate(from: replayTail)
+            let rate = parsed ?? ReplaySpeedParser.defaultRate
+            print("[VoiceCmd] replay timer fired tail=\(replayTail) parsedRate=\(parsed.map { "\($0)" } ?? "nil") applying=\(rate)")
+            player.replay(rate: rate)
+        }
+        pendingReplay = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private var videoExists: Bool {
@@ -247,6 +416,45 @@ struct ReviewView: View {
                 exportError = error.localizedDescription
             }
         }
+    }
+
+    /// One status chip at the top left of the video: red while listening, gray while voice waits for playback.
+    @ViewBuilder
+    private var voiceIndicator: some View {
+        if !isFullScreen {
+            if voiceState == .listening {
+                voiceChip("Listening", color: .red) {
+                    speakingHeadIcon.frame(width: 20, height: 20)
+                }
+            } else if voiceOn, player.isPlaying {
+                voiceChip("Voice waits for playback", systemImage: "hourglass", color: .gray)
+            }
+        }
+    }
+
+    /// The voice-control icon (SF Symbol), tinted like other toolbar symbols.
+    private var speakingHeadIcon: some View {
+        Image(systemName: "ear.and.waveform")
+            .resizable()
+            .scaledToFit()
+    }
+
+    private func voiceChip(_ text: String, systemImage: String, color: Color) -> some View {
+        voiceChip(text, color: color) { Image(systemName: systemImage) }
+    }
+
+    private func voiceChip<Icon: View>(_ text: String, color: Color, @ViewBuilder icon: () -> Icon) -> some View {
+        Label {
+            Text(text)
+        } icon: {
+            icon()
+        }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(color.opacity(0.85), in: Capsule())
+            .allowsHitTesting(false)
     }
 
     /// Shown in the middle of the screen while the clip is being saved, then a checkmark once it is in Photos.
@@ -458,7 +666,7 @@ struct PlaybackControls: View {
                 Spacer()
                 
                 Menu {
-                    ForEach([0.1, 0.25, 0.5, 1.0], id: \.self) { rate in
+                    ForEach([0.1, 0.25, 0.5, 1.0, 1.5, 2.0], id: \.self) { rate in
                         Button("\(rate, specifier: "%.2f")x") { player.setRate(Float(rate)) }
                     }
                 } label: {

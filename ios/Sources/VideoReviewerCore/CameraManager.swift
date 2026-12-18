@@ -228,9 +228,15 @@ public final class CameraManager: NSObject {
         device.activeVideoMaxFrameDuration = frameDuration
     }
 
-    public func start() {
-        guard !session.isRunning else { return }
-        DispatchQueue.global(qos: .userInitiated).async { self.session.startRunning() }
+    public func start(completion: (() -> Void)? = nil) {
+        guard !session.isRunning else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.session.startRunning()
+            DispatchQueue.main.async { completion?() }
+        }
     }
 
     public func stop() {

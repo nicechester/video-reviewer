@@ -2,13 +2,15 @@ import AVFoundation
 import Foundation
 import Speech
 
-/// Listens on-device for "ready" and "ok". All methods and callbacks run on the main queue.
+/// Listens on-device for "ready", "ok", "replay", and "play" (an alias for "replay"). All methods and callbacks run on the main queue.
 public final class VoiceCommandListener {
     public enum State: Equatable {
         case idle, listening, denied, unavailable
     }
 
     public var onCommand: (VoiceCommand) -> Void = { _ in }
+    /// Called on every recognition result, before `onCommand`, with the words spoken after the latest command word.
+    public var onWordsAfterCommand: ([String]) -> Void = { _ in }
     public var onStateChange: (State) -> Void = { _ in }
 
     public private(set) var state: State = .idle {
@@ -26,7 +28,7 @@ public final class VoiceCommandListener {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var matcher = VoiceCommandMatcher()
-    private var isRecording: () -> Bool = { false }
+    private var context: () -> VoiceContext = { .idle }
     private var generation = 0
     private var isEnabled = false
     private var restartWork: DispatchWorkItem?
@@ -47,9 +49,9 @@ public final class VoiceCommandListener {
         }
     }
 
-    public func start(isRecording: @escaping () -> Bool) {
+    public func start(context: @escaping () -> VoiceContext) {
         guard !isEnabled else { return }
-        self.isRecording = isRecording
+        self.context = context
 
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
               AVAudioApplication.shared.recordPermission == .granted else {
@@ -120,7 +122,8 @@ public final class VoiceCommandListener {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
-        request.contextualStrings = ["ready", "ok"]
+        // Speed words are included so the recognizer favours them after "replay" (e.g. "point ten speed").
+        request.contextualStrings = ["ready", "ok", "replay", "play", "point", "ten", "speed", "half", "quarter", "double", "times", "normal"]
         self.request = request
 
         let input = engine.inputNode
@@ -216,18 +219,22 @@ public final class VoiceCommandListener {
                 precededBySilence = last.timestamp >= VoiceCommandMatcher.isolationGap
             }
         }
-        let recording = isRecording()
+        let currentContext = context()
         let now = ProcessInfo.processInfo.systemUptime
+        print("[VoiceCmd] recognized partial=\"\(transcription.formattedString)\" final=\(result.isFinal)")
         let evaluation = matcher.evaluate(
             transcript: transcription.formattedString,
-            isRecording: recording,
+            context: currentContext,
             at: now,
             precededBySilence: precededBySilence
         )
         #if DEBUG
         let decision = evaluation.command.map { "\($0)" } ?? "rejected:\(evaluation.rejection?.rawValue ?? "?")"
-        print("[VoiceDebug] t=\(String(format: "%.2f", now)) final=\(result.isFinal) words=\(evaluation.words) consumed=\(evaluation.consumedBefore)->\(evaluation.consumedAfter) new=\(evaluation.newIndices) precededBySilence=\(precededBySilence) isRecording=\(recording) decision=\(decision)")
+        print("[VoiceDebug] t=\(String(format: "%.2f", now)) final=\(result.isFinal) words=\(evaluation.words) consumed=\(evaluation.consumedBefore)->\(evaluation.consumedAfter) new=\(evaluation.newIndices) precededBySilence=\(precededBySilence) context=\(currentContext) decision=\(decision)")
         #endif
+        let outcome = evaluation.command.map { "accepted(\($0))" } ?? "rejected(\(evaluation.rejection?.rawValue ?? "none"))"
+        print("[VoiceCmd] decision=\(outcome) tail=\(matcher.wordsAfterCommand) context=\(currentContext)")
+        onWordsAfterCommand(matcher.wordsAfterCommand)
         return evaluation.command
     }
 
