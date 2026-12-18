@@ -6,7 +6,7 @@ public final class VideoPlayerController: ObservableObject {
     @Published public var duration: CMTime = .zero
     @Published public var isPlaying = false
     // Replays default to slow motion.
-    @Published public var playbackRate: Float = 1.0
+    @Published public var playbackRate: Float = ReplaySpeedParser.defaultRate
     @Published public private(set) var trim: TrimRange?
     /// The video's displayed size, with rotation applied. `.zero` when nothing is loaded.
     @Published public private(set) var videoSize: CGSize = .zero
@@ -14,6 +14,8 @@ public final class VideoPlayerController: ObservableObject {
     @Published public var enforcesTrim = true {
         didSet { applyForwardEndTime() }
     }
+    /// Called once when playback reaches the end of the clip. Not called on `load` or `unload`.
+    public var onPlaybackEnded: (() -> Void)?
 
     public let player = AVPlayer()
     private var timeObserver: Any?
@@ -84,8 +86,14 @@ public final class VideoPlayerController: ObservableObject {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: nil) { [weak self] _ in
             // This notification can arrive on a background thread; publish on the main actor.
-            Task { @MainActor [weak self] in self?.isPlaying = false }
+            Task { @MainActor [weak self] in self?.handlePlaybackEnd() }
         }
+    }
+
+    private func handlePlaybackEnd() {
+        guard isPlaying else { return }
+        isPlaying = false
+        onPlaybackEnded?()
     }
 
     private func publishPlaybackTime(_ time: CMTime) {
@@ -95,6 +103,7 @@ public final class VideoPlayerController: ObservableObject {
         }
         let seconds = time.seconds
         if isPlaying, seconds > rangeEndBoundary + Self.timeEpsilon {
+            handlePlaybackEnd()
             pause()
             seek(to: CMTime(seconds: rangeLastFrame, preferredTimescale: Self.timescale), precise: true)
             return
@@ -154,6 +163,13 @@ public final class VideoPlayerController: ObservableObject {
         }
         player.rate = playbackRate
         isPlaying = true
+    }
+    public func replay(rate: Float = ReplaySpeedParser.defaultRate) {
+        seek(to: CMTime(seconds: rangeStart, preferredTimescale: Self.timescale), precise: true)
+        setRate(rate)
+        print("[VoiceCmd] replay applying rate=\(rate) playbackRate=\(playbackRate)")
+        play()
+        print("[VoiceCmd] replay started playbackRate=\(playbackRate) player.rate=\(player.rate) isPlaying=\(isPlaying)")
     }
     public func pause() { player.pause(); isPlaying = false }
     public func togglePlayPause() { isPlaying ? pause() : play() }

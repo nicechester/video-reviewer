@@ -78,6 +78,7 @@ The app requires:
 - Microphone access (audio recording)
 - Speech Recognition (on-device, used only for voice control)
 - Voice control: with the trigger mode set to Voice, say "ready" to start and "ok" to stop recording
+- Voice control on the review screen: say "replay" to play the clip again, and "ready" to return to recording and start automatically
 - Photo library access (import/export)
 
 ## License

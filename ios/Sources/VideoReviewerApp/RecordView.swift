@@ -130,7 +130,12 @@ struct RecordView: View {
             .onDisappear { viewModel.stop() }
             // After a recording is saved, open its replay automatically.
             .navigationDestination(item: $viewModel.finishedSession) { session in
-                ReviewView(session: session)
+                ReviewView(
+                    session: session,
+                    onReady: viewModel.triggerMode == .voice ? { viewModel.resumeFromReview() } : nil,
+                    onFinished: viewModel.triggerMode == .voice ? { viewModel.returnFromReview() } : nil,
+                    initialRate: viewModel.replayRate
+                )
             }
         }
     }
@@ -171,10 +176,18 @@ final class RecordViewModel: ObservableObject {
     private var recordingStart: Date?
     private var configured = false
     private var autoStarted = false
+    private var pendingAutoStart = false
     private var preferredFrameRate: FrameRate = .fps240
     private var isSyncingFrameRate = false
     private var isViewVisible = false
     private var cancellables = Set<AnyCancellable>()
+    /// The newest saved clip, when its video file exists. "replay" opens it.
+    private var lastClip: VideoSession?
+    /// The playback speed spoken with "replay", applied when the clip opens. Nil means the default speed.
+    var replayRate: Float?
+    private var pendingCameraReplay: DispatchWorkItem?
+    private var replayRequestedAt: Date?
+    private var replayTail: [String] = []
 
     var voiceStatusText: String? {
         switch voiceState {
@@ -197,12 +210,23 @@ final class RecordViewModel: ObservableObject {
             guard let self else { return }
             switch command {
             case .start:
-                guard self.triggerMode == .voice, !self.isRecording else { return }
+                guard self.triggerMode == .voice, !self.isRecording, self.finishedSession == nil else { return }
+                self.cancelCameraReplay()
                 self.beginRecording(fromMotion: false)
             case .stop:
                 guard self.triggerMode == .voice, self.isRecording else { return }
                 self.endRecording()
+            case .replay:
+                guard self.triggerMode == .voice, !self.isRecording, self.isViewVisible,
+                      self.finishedSession == nil, self.lastClip != nil else { return }
+                if self.replayRequestedAt == nil { self.replayRequestedAt = Date() }
+                self.scheduleCameraReplay()
             }
+        }
+        voiceListener.onWordsAfterCommand = { [weak self] words in
+            guard let self else { return }
+            self.replayTail = words
+            if self.pendingCameraReplay != nil { self.scheduleCameraReplay() }
         }
         NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
             .sink { [weak self] _ in
@@ -221,6 +245,7 @@ final class RecordViewModel: ObservableObject {
 
     func setup() {
         isViewVisible = true
+        refreshLastClip()
         cameraManager.delegate = self
         if !configured {
             try? cameraManager.configure(frameRate: selectedFrameRate)
@@ -235,14 +260,71 @@ final class RecordViewModel: ObservableObject {
             cameraPosition = cameraManager.currentPosition
             configured = true
         }
-        cameraManager.start()
+        cameraManager.start { [weak self] in
+            Task { @MainActor in
+                guard let self, self.pendingAutoStart else { return }
+                self.pendingAutoStart = false
+                guard self.isViewVisible, self.triggerMode == .voice, !self.isRecording else { return }
+                self.beginRecording(fromMotion: false)
+            }
+        }
         if triggerMode != .manual {
             applyTriggerMode()
         }
     }
 
+    /// Called when the user says "ready" on the review screen. Recording restarts once the camera is running.
+    func resumeFromReview() {
+        pendingAutoStart = true
+        finishedSession = nil
+        replayRate = nil
+    }
+
+    /// Called when the clip ends after "replay" from the camera. Returns to the camera without starting a recording.
+    func returnFromReview() {
+        finishedSession = nil
+        replayRate = nil
+        pendingAutoStart = false
+    }
+
+    private func refreshLastClip() {
+        guard let latest = VideoStorageManager.shared.loadSessions().first,
+              FileManager.default.fileExists(atPath: VideoStorageManager.shared.videoURL(for: latest).path) else {
+            lastClip = nil
+            return
+        }
+        lastClip = latest
+    }
+
+    /// Waits for the speed words after "replay", then opens the last clip. The wait mirrors ReviewView.scheduleReplay.
+    private func scheduleCameraReplay() {
+        pendingCameraReplay?.cancel()
+        let waited = Date().timeIntervalSince(replayRequestedAt ?? Date())
+        let delay = min(ReplaySpeedParser.quietPeriod, max(0, ReplaySpeedParser.maxWait - waited))
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingCameraReplay = nil
+            self.replayRequestedAt = nil
+            guard self.triggerMode == .voice, !self.isRecording, self.isViewVisible,
+                  self.finishedSession == nil, let clip = self.lastClip else { return }
+            self.replayRate = ReplaySpeedParser.rate(from: self.replayTail) ?? ReplaySpeedParser.defaultRate
+            self.voiceListener.stop()
+            self.finishedSession = clip
+        }
+        pendingCameraReplay = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelCameraReplay() {
+        pendingCameraReplay?.cancel()
+        pendingCameraReplay = nil
+        replayRequestedAt = nil
+    }
+
     func stop() {
         isViewVisible = false
+        pendingAutoStart = false
+        cancelCameraReplay()
         voiceListener.stop()
         cameraManager.stop()
         UIApplication.shared.isIdleTimerDisabled = false
@@ -321,7 +403,10 @@ final class RecordViewModel: ObservableObject {
         voiceListener.requestAuthorization { [weak self] granted in
             guard let self, self.triggerMode == .voice, self.isViewVisible else { return }
             if granted {
-                self.voiceListener.start(isRecording: { [weak self] in self?.isRecording ?? false })
+                self.voiceListener.start(context: { [weak self] in
+                    guard let self else { return .idle }
+                    return self.isRecording ? .recording : (self.lastClip != nil ? .idleWithClip : .idle)
+                })
             } else {
                 self.triggerMode = .manual
                 self.voiceState = .denied
@@ -352,6 +437,8 @@ extension RecordViewModel: CameraManagerDelegate {
         Task { @MainActor in
             let session = VideoSession(name: "Recording \(Date().formatted(date: .abbreviated, time: .shortened))", sport: "General", videoFileName: url.lastPathComponent)
             try? VideoStorageManager.shared.saveSession(session)
+            lastClip = session
+            replayRate = nil
             finishedSession = session
         }
     }
